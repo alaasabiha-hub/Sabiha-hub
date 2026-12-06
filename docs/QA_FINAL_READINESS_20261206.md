@@ -180,8 +180,9 @@ paper job should be sent while the printer is unavailable.
   stated that optional AI recommendations require approval. This verifies the
   live evidence dashboard, not an external model response or the separately
   skipped Edge chat diagnostic test.
-- Opening a second local QA browser tab on port 8775 showed the staff login
-  screen instead of inheriting the owner tab session. No credentials were
-  entered in that tab. The independent owner/customer/manager/cashier sessions
-  and their concurrent-session duration therefore remain unverified and need
-  authorized logins in each tab.
+- Opening a second local QA browser tab on port 8775 initially showed the
+  staff login screen; a later refresh of the same tab showed the owner
+  dashboard without any credentials being entered there. The observed state
+  was inconsistent, so this does not prove session isolation or reliable
+  session inheritance. Independent owner/customer/manager/cashier sessions
+  and their concurrent-session duration remain unverified.
