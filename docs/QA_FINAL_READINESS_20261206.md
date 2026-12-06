@@ -42,6 +42,15 @@ release.
   key tests passed 2/2. These verify unique storage slots and fail-closed
   cross-tab channel scoping; they do not replace a 60-minute live run with four
   independently authenticated roles.
+- Session fallback fix on 2026-12-07: when Web Locks is unavailable or throws,
+  a tab now probes a retained per-tab BroadcastChannel before reusing its
+  sessionStorage namespace. Duplicate tabs rotate before Auth initialization;
+  if neither lock nor channel can be established, the fallback remains
+  memory-only and fails closed. Targeted verification passed: 16/16 lease and
+  configuration tests, 2/2 GoTrue channel-scope tests, and 1/1 Chrome browser
+  test for a cloned live tab. The 60-minute multi-role operational run remains
+  unverified because each role session and the cashier PIN must be entered in
+  the UI.
 - Local database migration/integration suite: 164 scenarios passed.
 - Local backup, schedule, and storage-archive tests: 22 passed.
 - Integrated restore drill completed against a separate local Supabase Docker
