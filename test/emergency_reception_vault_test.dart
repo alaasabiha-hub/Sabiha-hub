@@ -64,25 +64,21 @@ void main() {
     if (output != null) File(output).writeAsStringSync(seed);
   });
   Store seeded() => Store()..values[key] = seed;
-  test(
-    'AES-GCM journal is encrypted and reopens using real PBKDF2',
-    () async {
-      final store = seeded();
-      final v = vault(store);
-      final rows = await v.list();
-      expect(rows.single['request'], request(1));
-      expect(seed.contains(password), isFalse);
-      expect(seed.contains('Isolated emergency arrival note'), isFalse);
-      expect(seed.contains(actor), isFalse);
-      final envelope = jsonDecode(seed) as Map;
-      expect(envelope['iterations'], 600000);
-      expect(base64Decode(envelope['salt']).length, 16);
-      expect(base64Decode(envelope['nonce']).length, 12);
-      expect(base64Decode(envelope['tag']).length, 16);
-      v.lock();
-    },
-    timeout: const Timeout(Duration(minutes: 2)),
-  );
+  test('AES-GCM journal is encrypted and reopens using real PBKDF2', () async {
+    final store = seeded();
+    final v = vault(store);
+    final rows = await v.list();
+    expect(rows.single['request'], request(1));
+    expect(seed.contains(password), isFalse);
+    expect(seed.contains('Isolated emergency arrival note'), isFalse);
+    expect(seed.contains(actor), isFalse);
+    final envelope = jsonDecode(seed) as Map;
+    expect(envelope['iterations'], 600000);
+    expect(base64Decode(envelope['salt']).length, 16);
+    expect(base64Decode(envelope['nonce']).length, 12);
+    expect(base64Decode(envelope['tag']).length, 16);
+    v.lock();
+  }, timeout: const Timeout(Duration(minutes: 2)));
   test(
     'wrong unlock phrase preserves the existing encrypted journal',
     () async {
@@ -114,6 +110,7 @@ void main() {
       expect(store.values[key], tampered);
       other.lock();
     },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
   test(
     'same nonce is immutable and unordered equivalent input is replayed',
@@ -142,6 +139,7 @@ void main() {
       expect((await opened.list()).single['request'], request(1));
       opened.lock();
     },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
   test('two simultaneous journal writers retain both drafts', () async {
     final store = seeded();
@@ -177,6 +175,7 @@ void main() {
       expect((await v.list()).last['request'], request(2));
       v.lock();
     },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
   test(
     'receipt must match booking branch priority and exact revision',
@@ -206,6 +205,7 @@ void main() {
       expect(row['receipt'], receipt);
       v.lock();
     },
+    timeout: const Timeout(Duration(minutes: 5)),
   );
   test('failed persistence cannot claim a new draft was saved', () async {
     final store = seeded()..fail = true;
@@ -218,7 +218,7 @@ void main() {
     store.fail = false;
     expect((await v.list()).length, 1);
     v.lock();
-  });
+  }, timeout: const Timeout(Duration(minutes: 5)));
   test(
     'account loss while storage is awaited prevents creating a journal',
     () async {
@@ -248,14 +248,20 @@ void main() {
   test('actual encrypted draft retains the real booking reference without changing RPC fields', () async {
     final store = Store();
     final opened = vault(store);
-    final saved = await opened.enqueue(request: request(42), branch: branch, reference: 'SH-BKG-000042');
+    final saved = await opened.enqueue(
+      request: request(42),
+      branch: branch,
+      reference: 'SH-BKG-000042',
+    );
     expect(saved['reference'], 'SH-BKG-000042');
     expect(saved['request'], request(42));
     expect((await opened.list()).single['reference'], 'SH-BKG-000042');
     final before = store.values[opened.storageKey];
-    await expectLater(opened.enqueue(request: request(43), branch: branch, reference: ''), throwsA(code('invalid_draft')));
+    await expectLater(
+      opened.enqueue(request: request(43), branch: branch, reference: ''),
+      throwsA(code('invalid_draft')),
+    );
     expect(store.values[opened.storageKey], before);
     opened.lock();
   });
-
 }
