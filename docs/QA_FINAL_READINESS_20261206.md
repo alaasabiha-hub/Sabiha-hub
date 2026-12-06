@@ -239,5 +239,30 @@ paper job should be sent while the printer is unavailable.
   existing `authenticated`-only execute grant. Readback confirmed
   `SECURITY DEFINER`, pinned `search_path=pg_catalog`, and the grant unchanged.
 - This changes QA only. No production or ETA change, payment, print job, or
-  release action was performed. The cashier app still needs a fresh build/load
-  and authenticated UI confirmation before calling the displayed time fixed.
+  release action was performed. The cashier app still needs authenticated UI
+  confirmation before calling the displayed time fixed.
+
+## Follow-up — QA build handoff (2026-12-07)
+
+- The rebuilt QA web cashier is served at `http://127.0.0.1:8768/` and returned
+  HTTP 200 after the stable `qa-cashier-current` alias was atomically repointed
+  to the latest integration build. A fresh browser load displayed the PIN
+  screen as expected. The cashier UI is not authenticated, so no checkout was
+  attempted in this build pass.
+- Android arm64 QA Release and iOS QA Release builds completed. Both are
+  unsigned by design; no signing keys, Apple identity, or provisioning profile
+  were used. The Android package is `com.sabihahub.app`, version `1.0.0`,
+  minimum SDK 24 and target SDK 36. The iOS `.app` has no code signature.
+- A QA-only handoff bundle was created under
+  `/tmp/sabiha-qa-release-build-20261207/build/qa-distribution-20261207/`:
+  unsigned Android APK, unsigned iOS `.app` ZIP, and QA web build ZIP. SHA-256:
+  - Android APK: `b13dbfd214a3e856ed7f3be40abe767a34477aea809de549595a3885815fbe65`
+  - iOS ZIP: `c1d710a6a7253003de3fb42977b8f6f39f9b98033661592dd006dc9117d0d0`
+  - Web ZIP: `4986abf0e72e73b6769904be8c894f11c761450d073dd8ce1aca3c9a4d54d687`
+- The app builds are prepared for QA testing only, not signed for store or
+  public distribution. Owner-controlled Android upload signing and Apple
+  signing/provisioning remain required for installable distribution artifacts.
+- Git integration branch remains `codex/qa-integration-20261206`. The branch
+  is clean after the QA migration filename reconciliation; no production
+  branch was changed. Release bundle files and local Firebase configuration
+  were kept outside the Git checkout.
