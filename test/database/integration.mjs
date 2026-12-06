@@ -274,11 +274,15 @@ async function identity(id='',role='postgres') {
 }
 async function moveBookingToSyntheticServiceWindow(bookingId,serviceId) {
   const branch=await scalar('select branch_id from public.bookings where id=$1',[bookingId]);
-  await db.query("update public.business_branch_hours set is_open=true,opens_at='00:00',closes_at='23:59' where branch_id=$1",[branch]);
+  await db.query(`insert into public.business_branch_hours(branch_id,weekday,is_open,opens_at,closes_at)
+      select $1,d,true,'00:00','24:00' from generate_series(0,6) d
+      on conflict(branch_id,weekday) do update set is_open=true,opens_at='00:00',closes_at='24:00'`,[branch]);
   await db.query('update public.business_catalog_items set duration_minutes=10 where item_id=$1',[serviceId]);
-  await db.query(`update public.bookings set booking_date=(clock_timestamp() at time zone 'Africa/Cairo')::date,
-      booking_time=((clock_timestamp() at time zone 'Africa/Cairo')::time+interval '15 minutes')::time
-    where id=$1`,[bookingId]);
+  await db.query(`update public.bookings k
+      set booking_date=local.local_start::date, booking_time=local.local_start::time
+      from public.business_branches b
+      cross join lateral (select (clock_timestamp()+interval '15 minutes') at time zone b.time_zone as local_start) local
+      where k.id=$1 and b.branch_id=k.branch_id`,[bookingId]);
 }
 const alice='00000000-0000-4000-8000-000000000001';
 const bob='00000000-0000-4000-8000-000000000002';
@@ -445,7 +449,7 @@ await test('fleet activated terms are owner-only, immutable snapshots, idempoten
   await reject(()=>db.query('select public.bind_cashier_fleet_draft($1,$2,$3,2,1,$4,$5,$6)',['00000000-0000-4000-8000-000000000b17',branch,fleetCashierDraft,company,fleetVehicle,first.activation_id]),/Fleet binding version changed/);
   await reject(()=>db.query('select public.bind_cashier_fleet_draft($1,$2,$3,2,2,$4,$5,$6)',['00000000-0000-4000-8000-000000000b18',branch,fleetCashierDraft,company,'99999999-9999-4999-8999-999999999999',first.activation_id]),/Fleet vehicle does not belong to selected company/);
   await identity(employee,'postgres');
-  await db.query("insert into public.business_branch_hours(branch_id,weekday,is_open,opens_at,closes_at) select $1,d,true,'09:00','23:59' from generate_series(0,6)d on conflict(branch_id,weekday) do update set is_open=true,opens_at='09:00',closes_at='23:59'",[branch]);
+  await db.query("insert into public.business_branch_hours(branch_id,weekday,is_open,opens_at,closes_at) select $1,d,true,'00:00','23:59' from generate_series(0,6)d on conflict(branch_id,weekday) do update set is_open=true,opens_at='00:00',closes_at='23:59'",[branch]);
   await identity(employee,'authenticated');
   const fleetSubjectBind='00000000-0000-4000-8000-000000000b23';
   const fleetInvoiceIssue='00000000-0000-4000-8000-000000000b24';
@@ -458,24 +462,27 @@ await test('fleet activated terms are owner-only, immutable snapshots, idempoten
   const fleetServiceDate=plus(today,1);
   await identity(employee,'postgres');
   await db.query(`insert into public.business_branch_exceptions(branch_id,exception_date,is_closed,opens_at,closes_at,reason)
-    values($1,$2::date,false,'09:00','23:59','Synthetic integration opening-hours fixture')
-    on conflict(branch_id,exception_date) do update set is_closed=false,opens_at='09:00',closes_at='23:59',reason=excluded.reason`,[branch,fleetServiceDate]);
+    values($1,$2::date,false,'00:00','23:59','Synthetic integration opening-hours fixture')
+    on conflict(branch_id,exception_date) do update set is_closed=false,opens_at='00:00',closes_at='23:59',reason=excluded.reason`,[branch,fleetServiceDate]);
   await identity(employee,'authenticated');
-  const fleetServiceStart=await scalar(`
-    select (($2::date+time '10:00') at time zone time_zone)::text
-    from public.business_branches where branch_id=$1`,[branch,fleetServiceDate]);
   await identity(employee,'postgres');
   await identity(employee,'authenticated');
   assert.equal(await scalar('select duration_minutes from public.business_catalog_items where item_id=$1',[service]),60,
     'the fleet invoice fixture uses one bounded service slot');
-  assert.equal(await scalar('select isfinite($1::timestamptz) and $1::timestamptz>clock_timestamp()',[fleetServiceStart]),true,
+  assert.equal(await scalar("select isfinite(($2::date+time '10:00') at time zone time_zone) and (($2::date+time '10:00') at time zone time_zone)>clock_timestamp() from public.business_branches where branch_id=$1",[branch,fleetServiceDate]),true,
     'the synthetic service start remains finite and future-dated on the integration database clock');
   const fleetCurrentQuote=await scalar("select private.quote_cashier_cart_reviewed($1,$2::jsonb,'fixed',0)",[branch,JSON.stringify([{item_id:service,quantity:1,staff_ids:[employee]}])]);
   assert.equal(fleetCurrentQuote.staff_configuration_complete,true,
     'the canonical quote still identifies the configured synthetic service worker at issue time');
   await identity('','postgres');
   await identity(employee,'authenticated');
-  const fleetIssued=await scalar('select public.issue_cashier_mixed_invoice($1,$2,$3,2,1,$4::timestamptz)',[fleetInvoiceIssue,branch,fleetCashierDraft,fleetServiceStart]);
+  const expectedFleetLocalStart=await scalar("select to_char((($2::date+time '10:00') at time zone time_zone) at time zone time_zone,'YYYY-MM-DD HH24:MI:SS') from public.business_branches where branch_id=$1",[branch,fleetServiceDate]);
+  assert.equal(expectedFleetLocalStart,`${fleetServiceDate} 10:00:00`,'the fixture is constructed directly in the branch timezone');
+  await identity('','postgres');
+  await identity(employee,'authenticated');
+  assert.equal(await scalar("select (($2::date+time '10:00') at time zone time_zone)>clock_timestamp() from public.business_branches where branch_id=$1",[branch,fleetServiceDate]),true,
+    'the synthetic service start remains finite and future-dated on the integration database clock');
+  const fleetIssued=await scalar("select public.issue_cashier_mixed_invoice($1,$2,$3,2,1,($4::date+time '10:00') at time zone (select time_zone from public.business_branches where branch_id=$2))",[fleetInvoiceIssue,branch,fleetCashierDraft,fleetServiceDate]);
   assert.equal(fleetIssued.issued,true,'the saved contracted quote reaches the canonical invoice issuer');
   await identity(employee,'postgres');
   const fleetInvoice=await scalar('select to_jsonb(i) from public.business_invoices i where i.invoice_id=$1',[fleetIssued.invoice_id]);
@@ -483,6 +490,8 @@ await test('fleet activated terms are owner-only, immutable snapshots, idempoten
   assert.equal(fleetInvoice.payment_method,'credit');
   assert.equal(fleetInvoice.fleet_party_id,company);assert.equal(fleetInvoice.fleet_vehicle_id,fleetVehicle);
   assert.equal(fleetInvoice.fleet_contract_activation_id,first.activation_id);
+  assert.equal(await scalar("select to_char(booking_date+booking_time,'YYYY-MM-DD HH24:MI:SS') from public.bookings k where k.id=(select booking_id from private.cashier_service_worklines where invoice_id=$1 limit 1)",[fleetIssued.invoice_id]),`${fleetServiceDate} 10:00:00`,
+    'the issued service appointment preserves the caller-selected branch-local time');
   assert.equal(fleetInvoice.fleet_terms_snapshot.effective_on,fleetServiceDate,
     'the immutable invoice snapshot records the selected service date, not the earlier quote date');
   assert.equal(Object.hasOwn(fleetInvoice.fleet_terms_snapshot,'credit_limit_egp'),false,'customer-visible invoice snapshot withholds the company credit limit');
@@ -538,7 +547,7 @@ await test('fleet activated terms are owner-only, immutable snapshots, idempoten
   assert.equal(settledAccounts.count,1);assert.equal(Number(settledAccounts.items[0].balance),0);
   await identity(employee,'authenticated');
   await identity(employee,'authenticated');
-  assert.deepEqual(await scalar('select public.issue_cashier_mixed_invoice($1,$2,$3,2,1,$4::timestamptz)',[fleetInvoiceIssue,branch,fleetCashierDraft,fleetServiceStart]),fleetIssued,
+  assert.deepEqual(await scalar("select public.issue_cashier_mixed_invoice($1,$2,$3,2,1,($4::date+time '10:00') at time zone (select time_zone from public.business_branches where branch_id=$2))",[fleetInvoiceIssue,branch,fleetCashierDraft,fleetServiceDate]),fleetIssued,
     'exact retry returns one company invoice and no additional work');
   await identity(employee,'postgres');
   assert.equal(Number(await scalar('select count(*) from private.cashier_fleet_binding_events where draft_id=$1',[fleetCashierDraft])),2);
@@ -2004,6 +2013,7 @@ await test('cashier discovers and settles the existing customer booking invoice 
 await test('unreviewed original booking records no guessed tax and cannot collect',async()=>{
  await db.exec('begin');
  const branch=await scalar('select default_branch_id()');
+ const qualityDay=await scalar('select private.fleet_current_business_day($1)::text',[branch]);
  const serviceNoTax='00000000-0000-4000-8000-000000000208';
  const request='00000000-0000-4000-8000-000000000209';
  const shift='00000000-0000-4000-8000-000000000212';
@@ -2282,14 +2292,14 @@ await test('unreviewed original booking records no guessed tax and cannot collec
   await db.query(`insert into private.service_quality_checks(request_id,order_id,actor_id,payload,passed,crew_snapshot,step_events,created_at)
    select $1,$2,$3,jsonb_build_object('synthetic_quality_comparison',true),$4,crew_snapshot,
     jsonb_build_array(jsonb_build_object('item_id','body','passed',$4::boolean,'worker_id',$3::uuid,'worker_name','Synthetic worker','recorded_by',$3::uuid,'recorded_at',$6::timestamptz)),
-    ((current_date-3)::timestamp at time zone 'Africa/Cairo')+interval '12 hours'
-   from private.service_quality_checks where request_id=$5`,[id,booking.order_id,worker,passed,qualityCheck,'2026-11-27T08:00:00Z']);
+    (($6::date-3)::timestamp at time zone 'Africa/Cairo')+interval '12 hours'
+   from private.service_quality_checks where request_id=$5`,[id,booking.order_id,worker,passed,qualityCheck,qualityDay]);
  }}catch(error){await db.exec('rollback to savepoint quality_comparison_fixtures');await db.exec('release savepoint quality_comparison_fixtures');throw error;}
  await db.exec('release savepoint quality_comparison_fixtures');
  await identity(owner,'authenticated');
  await db.exec('savepoint quality_pattern_call');
  let pattern;
- try{pattern=await scalar('select public.get_owner_service_quality_patterns($1,current_date-1,current_date)',[branch]);}
+ try{pattern=await scalar('select public.get_owner_service_quality_patterns($1,$2::date-1,$2::date)',[branch,qualityDay]);}
  catch(error){await db.exec('rollback to savepoint quality_pattern_call');await db.exec('release savepoint quality_pattern_call');throw error;}
  await db.exec('release savepoint quality_pattern_call');
  assert.equal(pattern.scope,'selected_active_branch');assert.equal(pattern.minimum_sample,5);
@@ -2298,8 +2308,8 @@ await test('unreviewed original booking records no guessed tax and cannot collec
  assert.equal(Number(servicePattern.pass_rate_percent),42.86);
  assert.equal(servicePattern.steps[0].checks,7);assert.equal(servicePattern.steps[0].failures,4);
  assert.equal(JSON.stringify(pattern).includes(worker),false,'quality pattern reader does not expose worker identity');
- assert.equal(pattern.comparison_period.from,await scalar("select (current_date-3)::text"));
- assert.equal(pattern.comparison_period.to,await scalar("select (current_date-2)::text"));
+ assert.equal(pattern.comparison_period.from,await scalar('select ($1::date-3)::text',[qualityDay]));
+ assert.equal(pattern.comparison_period.to,await scalar('select ($1::date-2)::text',[qualityDay]));
  const serviceTrend=pattern.comparison.services.find(row=>row.service_item_id===serviceNoTax);
  assert.equal(serviceTrend.previous_checks,5);assert.equal(serviceTrend.current_checks,7);
  assert.equal(Number(serviceTrend.previous_pass_rate_percent),80);
@@ -2310,17 +2320,17 @@ await test('unreviewed original booking records no guessed tax and cannot collec
  assert.equal(JSON.stringify(pattern.comparison).includes(worker),false,'quality comparison never returns worker identity');
  await identity('','anon');
  await db.exec('savepoint quality_pattern_anon_denied');
- await assert.rejects(()=>db.query('select public.get_owner_service_quality_patterns($1,current_date-1,current_date)',[branch]),/permission denied/);
+ await assert.rejects(()=>db.query('select public.get_owner_service_quality_patterns($1,$2::date-1,$2::date)',[branch,qualityDay]),/permission denied/);
  await db.exec('rollback to savepoint quality_pattern_anon_denied');await db.exec('release savepoint quality_pattern_anon_denied');
  await identity(employee,'authenticated');
  await db.exec('savepoint quality_pattern_employee_denied');
- await assert.rejects(()=>db.query('select public.get_owner_service_quality_patterns($1,current_date-1,current_date)',[branch]),/Current owner session required/);
+ await assert.rejects(()=>db.query('select public.get_owner_service_quality_patterns($1,$2::date-1,$2::date)',[branch,qualityDay]),/Current owner session required/);
  await db.exec('rollback to savepoint quality_pattern_employee_denied');await db.exec('release savepoint quality_pattern_employee_denied');
  await identity(worker,'authenticated');
  assert.equal(await scalar('select status from public.business_orders where order_id=$1',[booking.order_id]),'completed',
    'assigned worker may complete only after the failed non-safety step has an audited override');
  await identity(owner,'authenticated');
- const reviewContext=await scalar('select public.get_owner_commission_payout_context($1,current_date,current_date)',[branch]);
+ const reviewContext=await scalar('select public.get_owner_commission_payout_context($1,$2::date,$2::date)',[branch,qualityDay]);
  assert.equal(reviewContext.commission_review_holds[0].invoice_id,booking.invoice_id,'owner report makes the blocked commission visible without exposing private rows');
  await identity(owner,'postgres');
  await identity(owner,'authenticated');
@@ -2686,7 +2696,6 @@ await test('original customer booking freezes its branch recipe and consumes mat
  await db.query("update public.bookings set status='confirmed' where id=$1",[returnBooking.booking_id]);
  await db.query('update public.bookings set assigned_staff_ids=array[$1]::uuid[] where id=$2',[worker,returnBooking.booking_id]);
  await db.query('update public.business_orders set assigned_staff_ids=array[$1]::uuid[] where order_id=$2',[worker,returnBooking.order_id]);
- const before=await scalar('select public.get_owner_inventory_cost_context($1,current_date,current_date)',[branch]);
  await identity(owner,'authenticated');
  const recipe=await scalar('select public.save_service_material_recipe($1,$2,$3,$4::jsonb,$5,true)',[
    '00000000-0000-4000-8000-000000000449',branch,service,JSON.stringify([{item_id:material,quantity:2}]),'QA recipe for original booking service']);
@@ -2695,6 +2704,9 @@ await test('original customer booking freezes its branch recipe and consumes mat
  // local time, so both booking-capacity and service-day gates remain real.
  await identity(owner,'postgres');
  await moveBookingToSyntheticServiceWindow(returnBooking.booking_id,service);
+ const businessDay=await scalar('select private.fleet_current_business_day($1)::text',[branch]);
+ await identity(owner,'authenticated');
+ const before=await scalar('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]);
  await identity(worker,'authenticated');
  await db.query('select public.prepare_service_work($1,$2,\'received\',\'in_progress\',$3)',[startRequest,returnBooking.order_id,'Start original customer booking service']);
  await db.query('select public.place_service_work($1)',[startRequest]);
@@ -2744,7 +2756,7 @@ await test('original customer booking freezes its branch recipe and consumes mat
  assert.equal(payrollBookingLine.branch_id,branch);
  assert.ok((await scalar("select pg_get_functiondef('private.hr_execute(text,jsonb)'::regprocedure)")).includes("o.created_by<>'customer_booking'"),'legacy invoice total is excluded to prevent duplicate booking commission');
  await identity(owner,'authenticated');
- const ownerCommissionContext=await scalar('select public.get_owner_commission_payout_context($1,current_date,current_date)',[branch]);
+ const ownerCommissionContext=await scalar('select public.get_owner_commission_payout_context($1,$2::date,$2::date)',[branch,businessDay]);
  const ownerCommission=ownerCommissionContext.commissions.find(x=>x.staff_id===worker);
  assert.ok(ownerCommission,'owner payout report includes original booking commissions');
  assert.equal(Number(ownerCommission.commission_earned),Number(frozenCommission.amount));
@@ -2772,7 +2784,7 @@ await test('original customer booking freezes its branch recipe and consumes mat
  assert.equal(Number(await scalar('select count(*) from private.customer_booking_commission_reversals where payment_id=$1',[refundRequest])),1,'refund retries do not duplicate commission reversals');
  const netCommission=Number((Number(frozenCommission.amount)-expectedReversal).toFixed(2));
  await identity(owner,'authenticated');
- const netPayoutContext=await scalar('select public.get_owner_commission_payout_context($1,current_date,current_date)',[branch]);
+ const netPayoutContext=await scalar('select public.get_owner_commission_payout_context($1,$2::date,$2::date)',[branch,businessDay]);
  const netOwnerCommission=netPayoutContext.commissions.find(x=>x.staff_id===worker);
  assert.equal(Number(netOwnerCommission.commission_gross),Number(frozenCommission.amount));
  assert.equal(Number(netOwnerCommission.commission_reversed),expectedReversal);
@@ -2782,7 +2794,7 @@ await test('original customer booking freezes its branch recipe and consumes mat
  assert.equal(Number(netPayrollLines.find(x=>x.invoice_id===originalInvoice).commission),netCommission,'employee commission view is net of the original booking return');
  assert.equal(Number(await scalar('select stock_quantity from public.business_catalog_items where item_id=$1',[material])),8,'refund does not double-restock materials consumed by completed service');
  await identity(owner,'authenticated');
- const after=await scalar('select public.get_owner_inventory_cost_context($1,current_date,current_date)',[branch]);
+ const after=await scalar('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]);
  assert.equal(Number(after.service_work_units_completed),Number(before.service_work_units_completed)+1,'owner coverage includes the completed app booking service');
  assert.equal(Number(after.service_material_unknown_cost_units),Number(before.service_material_unknown_cost_units)+2);
  await identity('','postgres');
@@ -2912,6 +2924,15 @@ await test('retry with a different cart is rejected',async()=>{
  await identity('','postgres');
 });
 await test('assigned employee cannot skip work stages or start before appointment day',async()=>{
+ await identity(owner,'postgres');
+ const branch=await scalar('select default_branch_id()');
+ const nextServiceDay=await scalar('select private.fleet_current_business_day($1)+1',[branch]);
+ await db.query(`insert into public.business_branch_hours(branch_id,weekday,is_open,opens_at,closes_at)
+   select $1,d,true,'00:00','24:00' from generate_series(0,6) d
+   on conflict(branch_id,weekday) do update set is_open=true,opens_at='00:00',closes_at='24:00'`,[branch]);
+ // Keep this a real next-day appointment, but avoid a wall-clock-dependent
+ // opening-hours failure masking the service-day guard under test.
+ await db.query("update bookings set booking_date=$1::date,booking_time='12:00'::time",[nextServiceDay]);
  await db.exec("update bookings set assigned_workers='[\"Technician\"]'::jsonb, status='confirmed'");
  await identity(employee,'authenticated');
  assert.equal(await scalar('select count(*) from bookings'),1);
@@ -4118,6 +4139,7 @@ await test('fully returned unsettled invoice is eligible for cancellation but di
 });
 await test('authorized service cancellation voids a fully returned installment invoice once',async()=>{
  const branch='00000000-0000-4000-8000-000000000190',serviceCopy='00000000-0000-4000-8000-000000000191';
+ const cancellationVehicle='00000000-0000-4000-8000-000000000818';
  const shift='00000000-0000-4000-8000-000000000181';
  const draft='00000000-0000-4000-8000-000000000182';
  const parent='00000000-0000-4000-8000-000000000183',child='00000000-0000-4000-8000-000000000184';
@@ -4130,6 +4152,7 @@ await test('authorized service cancellation voids a fully returned installment i
  await identity(owner,'postgres');
  await db.query("insert into public.business_branches(branch_id,name_ar,name_en,is_default) values($1,'فرع إلغاء','Cancellation test',false)",[branch]);
  await db.query("insert into public.staff_branch_access(user_id,branch_id) values($1,$2)",[owner,branch]);
+ await db.query("insert into public.vehicles(id,customer_id,brand,model,plate_number,vehicle_class_code) values($1,$2,'Synthetic','Cancellation test vehicle','QA-CANCEL-RETURN','sedan')",[cancellationVehicle,alice]);
  await db.query(`update public.business_branch_hours target set is_open=source.is_open,opens_at=source.opens_at,closes_at=source.closes_at from public.business_branch_hours source where target.branch_id=$1::uuid and source.branch_id=default_branch_id() and target.weekday=source.weekday`,[branch]);
  await db.query(`insert into public.business_catalog_items select (jsonb_populate_record(null::public.business_catalog_items,to_jsonb(c)||jsonb_build_object('item_id',$1::uuid,'branch_id',$2::uuid,'name',c.name||' QA cancellation'))).* from public.business_catalog_items c where item_id=$3::uuid`,[serviceCopy,branch,service]);
  await db.query(`insert into private.business_service_vehicle_prices select (jsonb_populate_record(null::private.business_service_vehicle_prices,to_jsonb(p)||jsonb_build_object('item_id',$1::uuid,'branch_id',$2::uuid))).* from private.business_service_vehicle_prices p where item_id=$3::uuid and branch_id=default_branch_id()`,[serviceCopy,branch,service]);
@@ -4140,7 +4163,7 @@ await test('authorized service cancellation voids a fully returned installment i
  await db.query("insert into private.cashier_draft_subjects(draft_id,actor_id,branch_id,draft_version,version,subject_kind,subject_id,car_id,subject_snapshot) values($1,$2,$3,1,1,'app_customer',$4,$5,'{\"kind\":\"app_customer\"}')",[draft,owner,branch,alice,vehicle]);
  await db.query("insert into private.cashier_invoice_postings(request_id,actor_id,payload,draft_id,invoice_id,order_id,branch_id,quote,subject,creator_xid) values($1,$2,'{}',$3,$4,$5,$6,$7::jsonb,'{\"kind\":\"app_customer\"}',txid_current())",[issue,owner,draft,invoice,parent,branch,JSON.stringify(quoteJson)]);
  await db.query("insert into public.business_orders(order_id,order_number,customer_id,service_name,order_type,branch_id,created_by) values($1,$2,$3,'QA wash','mixed',$4,$5)",[parent,invoice,alice,branch,owner]);
- await db.query("insert into public.bookings(id,customer_id,branch_id,vehicle_id,catalog_item_id,service_name,booking_date,booking_time,status) values($1,$2,$3,$4,$5,'QA wash',current_date+2,'12:00','confirmed')",[booking,alice,branch,vehicle,serviceCopy]);
+ await db.query("insert into public.bookings(id,customer_id,branch_id,vehicle_id,catalog_item_id,service_name,booking_date,booking_time,status) values($1,$2,$3,$4,$5,'QA wash',current_date+2,'12:00','confirmed')",[booking,alice,branch,cancellationVehicle,serviceCopy]);
  await db.query("insert into public.business_orders(order_id,order_number,customer_id,service_name,booking_id,order_type,branch_id,created_by) values($1,$2,$3,'QA wash',$4,'service',$5,$6)",[child,'WORK-CANCEL-LOCAL',alice,booking,branch,owner]);
  await db.query("insert into private.cashier_service_worklines(order_id,booking_id,invoice_id,line_id,unit_number,branch_id,item_id,base_before_discount_exact,allocated_payable,creator_xid) values($1,$2,$3,'svc-line',1,$4,$5,150,150,txid_current())",[child,booking,invoice,branch,serviceCopy]);
  await db.query("insert into public.business_order_items(order_id,item_id,item_name,quantity,unit_price,subtotal) values($1,$2,'QA wash',1,150,150)",[child,serviceCopy]);
@@ -4880,6 +4903,8 @@ await test('automatic print outbox is generated once after committed payment and
  await db.query("select record_shift_payment($1,$2,'QR-INV','sale','cash')",[payment,shift]);
  const paidSummary=await scalar("select list_invoice_documents() as rows");const paidRow=paidSummary.find(row=>row.invoice_id==='QR-INV');assert.equal(paidRow?.payment_status,'paid','invoice register reflects a posted cash payment');
  const displayNumber=await scalar("select display_number from business_invoices where invoice_id='QR-INV'");const searchedSummary=await scalar('select search_invoice_documents($1) as rows',[displayNumber]);assert.equal(searchedSummary.find(row=>row.invoice_id==='QR-INV')?.payment_status,'paid','invoice search returns the same authorized payment state');
+ const searchedInvoice=searchedSummary.find(row=>row.invoice_id==='QR-INV');assert.equal(typeof searchedInvoice?.issued_at_branch_local,'string','invoice search includes the server-derived branch-local issue time');assert.equal(typeof searchedInvoice?.branch_time_zone,'string','invoice search includes the server-derived IANA timezone');
+ await identity('','postgres');const expectedBranchLocal=await scalar("select to_char(i.issued_at at time zone coalesce((select b.time_zone from public.business_branches b where b.branch_id=i.branch_id),'Africa/Cairo'),'YYYY-MM-DD\"T\"HH24:MI:SS') from public.business_invoices i where i.invoice_id='QR-INV'");assert.equal(searchedInvoice?.issued_at_branch_local,expectedBranchLocal,'invoice search timestamp matches its branch timezone');await identity(owner,'authenticated');
  const customerPhone=await scalar('select phone from public.customers where id=$1',[alice]);const phoneSearch=await scalar('select search_invoice_documents($1) as rows',[customerPhone]);assert.equal(phoneSearch.find(row=>row.invoice_id==='QR-INV')?.payment_status,'paid','invoice search by customer phone stays owner/branch authorized');
  assert.equal(await scalar("select count(*) from business_print_jobs where invoice_id='QR-INV'"),1);
  printJob=await scalar("select job_id from business_print_jobs where invoice_id='QR-INV'");

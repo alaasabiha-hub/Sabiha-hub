@@ -146,10 +146,13 @@ paper job should be sent while the printer is unavailable.
 
 - A file-by-file comparison found the same 242 Dart test files in the source
   QA checkout and this integration checkout. No test file or application
-  function was dropped by the snapshot integration. The only test-source
-  change is the vault test's timeout allowance; two SQL migrations and two SQL
-  test files differ only in whitespace/newline formatting. The separate
-  `supabase/.temp/cli-latest` difference is CLI metadata, not application code.
+  function was dropped by the snapshot integration. At that comparison point,
+  the only test-source change was the vault test's timeout allowance; two SQL
+  migrations and two SQL test files differed only in whitespace/newline
+  formatting. The 2026-12-07 follow-up adds a branch-local invoice-search
+  regression assertion and makes synthetic booking fixtures independent of
+  the host's UTC/Cairo clock boundary. The separate `supabase/.temp/cli-latest`
+  difference is CLI metadata, not application code.
 - The older `1,309 passed / 10 skipped` figure is not backed by a preserved
   command/environment log and is not reproducible from the current clean
   integration checkout. Current full-run evidence is `1,277 passed / 13
@@ -200,3 +203,29 @@ paper job should be sent while the printer is unavailable.
   was inconsistent, so this does not prove session isolation or reliable
   session inheritance. Independent owner/customer/manager/cashier sessions
   and their concurrent-session duration remain unverified.
+
+## Follow-up — 2026-12-07
+
+- Fixed the cashier invoice-search result so it returns the same server-derived
+  branch-local issue timestamp and validated IANA timezone as the invoice list.
+  The authorization and live-session filters, search cap, and function grants
+  are unchanged. The cashier presentation now prefers that branch timestamp
+  and keeps the previous Cairo field as a compatibility fallback.
+- Verification: targeted Flutter analysis passed; cashier checkout/invoice
+  tests passed 4/4. All SQL migrations replayed in the isolated PGlite harness,
+  including the new migration. A continue-after-failure integration run reached
+  and passed the automatic invoice-search/print-outbox scenario; it recorded
+  158 passed scenarios and six other failures. The normal suite stops on its
+  first failure and is not green.
+- The six remaining PGlite failures are not marked as passes: synthetic booking
+  add-on fixture rejected by the booking capacity trigger; inspection report
+  fixture produced no available slot; three inventory/supplier cost report
+  fixtures returned zero instead of their expected dated amounts; and the
+  cash-flow fixture used a date different from the selected branch's current
+  business date. These need separate fixture/root-cause work and are outside
+  the invoice timestamp change.
+- No hosted Supabase project was changed. The separate `supabase-local`
+  container is identified by its local project config and migration history;
+  it trails the integration branch, so the new migration was not applied out
+  of order. No production change, ETA action, physical print, paid service, or
+  official release was performed.

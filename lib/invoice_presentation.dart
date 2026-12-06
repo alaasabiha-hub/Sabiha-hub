@@ -169,7 +169,9 @@ bool invoiceSnapshotHasServices(Map snapshot) {
 }
 
 String invoiceDate(Map doc, bool ar) {
-  final local = doc['issued_at_branch_local'] ?? doc['issued_at_cairo'];
+  final branchLocal = doc['issued_at_branch_local'];
+  final cairoLocal = doc['issued_at_cairo'];
+  final local = branchLocal ?? cairoLocal;
   final date = DateTime.tryParse('${local ?? doc['issued_at']}');
   if (date == null) return ar ? 'التاريخ غير مسجل' : 'Date not recorded';
   const arabic = [
@@ -204,7 +206,15 @@ String invoiceDate(Map doc, bool ar) {
   final period = ar
       ? (date.hour < 12 ? 'ص' : 'م')
       : (date.hour < 12 ? 'AM' : 'PM');
-  final zone = local != null
+  final rawBranchZone = '${doc['branch_time_zone'] ?? ''}'.trim();
+  final branchZone = rawBranchZone == 'Africa/Cairo'
+      ? (ar ? 'القاهرة' : 'Cairo')
+      : rawBranchZone;
+  final zone = branchLocal != null
+      ? (branchZone.isNotEmpty
+            ? branchZone
+            : (ar ? 'توقيت الفرع' : 'Branch time'))
+      : cairoLocal != null
       ? (ar ? 'القاهرة' : 'Cairo')
       : (date.isUtc ? 'UTC' : '');
   return '${date.day} ${(ar ? arabic : english)[date.month - 1]} ${date.year} · $hour:${date.minute.toString().padLeft(2, '0')} $period $zone'

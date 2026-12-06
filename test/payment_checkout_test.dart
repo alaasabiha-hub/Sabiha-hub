@@ -42,6 +42,22 @@ void main() {
       invoiceDate({'issued_at_cairo': '2026-11-14T13:05:00'}, true),
       contains('نوفمبر'),
     );
+    expect(
+      invoiceDate({
+        'issued_at_branch_local': '2026-12-06T08:40:00',
+        'branch_time_zone': 'Africa/Cairo',
+        'issued_at': '2026-12-06T06:40:00Z',
+      }, false),
+      '6 December 2026 · 8:40 AM Cairo',
+    );
+    expect(
+      invoiceDate({
+        'issued_at_branch_local': '2026-12-06T15:15:00',
+        'branch_time_zone': 'Asia/Dubai',
+        'issued_at': '2026-12-06T11:15:00Z',
+      }, true),
+      '6 ديسمبر 2026 · 3:15 م Asia/Dubai',
+    );
   });
   for (final language in ['ar', 'en']) {
     testWidgets(
