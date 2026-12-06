@@ -222,8 +222,22 @@ paper job should be sent while the printer is unavailable.
   the synthetic booking fixtures now use distinct vehicles and non-overlapping
   local slots; report fixtures use the selected branch business date instead
   of assuming the host's UTC date equals Cairo business date.
-- No hosted Supabase project was changed. The separate `supabase-local`
-  container is identified by its local project config and migration history;
-  it trails the integration branch, so the new migration was not applied out
-  of order. No production change, ETA action, physical print, paid service, or
-  official release was performed.
+- The separate `supabase-local` container is identified by its local project
+  config and migration history; it trails the integration branch, so this
+  follow-up was not applied out of order there. No production change, ETA
+  action, physical print, paid service, or official release was performed.
+
+## Follow-up — cashier invoice search on hosted QA
+
+- The cashier invoice list showed `UTC` because its search RPC did not return
+  the branch-local timestamp that the list RPC already returned. Confirmed the
+  target Supabase project is `sabiha-hub-qa` (`aspijgoujajgyfgvdcav`,
+  `eu-central-1`) and verified the migration followed the recorded QA history.
+- Applied the forward-only `private.search_invoice_documents(text)` replacement
+  to QA. It returns branch-local time and the validated branch timezone while
+  keeping the live-session check, per-invoice authorization, result limit, and
+  existing `authenticated`-only execute grant. Readback confirmed
+  `SECURITY DEFINER`, pinned `search_path=pg_catalog`, and the grant unchanged.
+- This changes QA only. No production or ETA change, payment, print job, or
+  release action was performed. The cashier app still needs a fresh build/load
+  and authenticated UI confirmation before calling the displayed time fixed.
