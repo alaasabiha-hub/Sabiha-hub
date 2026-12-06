@@ -172,3 +172,16 @@ paper job should be sent while the printer is unavailable.
   and does not prove the zero-stock path because stock status was not inspected.
   No manager PIN, discount, refund, or printer failure was exercised in this
   UI pass.
+- Follow-up local QA owner-page observation: the evidence-based Sabiha AI view
+  displayed a real snapshot for the main branch (snapshot time 2026-12-06
+  21:04 UTC): 5 invoice evidence rows totaling 320 EGP, 5 payment-event rows
+  totaling 320 EGP, no expense rows, one booking, and zero completed bookings.
+  The page labeled the figures as descriptive rules over actual records and
+  stated that optional AI recommendations require approval. This verifies the
+  live evidence dashboard, not an external model response or the separately
+  skipped Edge chat diagnostic test.
+- Opening a second local QA browser tab on port 8775 showed the staff login
+  screen instead of inheriting the owner tab session. No credentials were
+  entered in that tab. The independent owner/customer/manager/cashier sessions
+  and their concurrent-session duration therefore remain unverified and need
+  authorized logins in each tab.
