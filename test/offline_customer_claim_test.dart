@@ -37,7 +37,15 @@ class FakeClaimGateway implements OfflineClaimGateway {
   bool failCustomer = false,
       denyOwner = false,
       failDecision = false,
+      failRuntime = false,
       closeWon = true;
+  Map<String, dynamic> historyRuntime = {
+    'enabled': false,
+    'version': 1,
+    'updated_at': '2026-01-01T00:00:00Z',
+    'changed_by': null,
+    'change_reason': null,
+  };
   Map<String, dynamic>? command;
   List<Map<String, dynamic>> rows = [
     {
@@ -81,6 +89,39 @@ class FakeClaimGateway implements OfflineClaimGateway {
     }
     if (name == 'get_my_offline_customer_claim') {
       return {'request_id': args['p_request'], 'status': customerStatus};
+    }
+    if (name == 'get_offline_history_runtime_context') {
+      if (denyOwner) {
+        throw const PostgrestException(message: 'Denied', code: '42501');
+      }
+      return Map<String, dynamic>.from(historyRuntime);
+    }
+    if (name == 'set_offline_history_runtime') {
+      if (denyOwner) {
+        throw const PostgrestException(message: 'Denied', code: '42501');
+      }
+      if (failRuntime) {
+        failRuntime = false;
+        throw Exception('Synthetic connection loss');
+      }
+      historyRuntime = {
+        ...historyRuntime,
+        'enabled': args['p_enabled'],
+        'version': (args['p_expected_version'] as int) + 1,
+        'updated_at': '2026-01-01T00:01:00Z',
+        'changed_by': 'synthetic-owner',
+        'change_reason': args['p_reason'],
+      };
+      return {
+        ...historyRuntime,
+        'request_id': args['p_request'],
+        'changed': true,
+        'replayed': false,
+        'history_is_read_only': true,
+        'customer_history_consent_required': true,
+        'points_consent_is_separate': true,
+        'redemption_enabled': false,
+      };
     }
     if (name == 'list_offline_customer_claim_reviews') {
       if (denyOwner) {
@@ -200,6 +241,63 @@ Future<void> fillCustomer(WidgetTester tester, {bool consent = true}) async {
 
 void main() {
   testWidgets(
+    'customer account entry opens owner-reviewed reception linking without direct access',
+    (tester) async {
+      final api = FakeClaimGateway(), store = MemoryClaimStore();
+      tester.view.physicalSize = const Size(390, 1100);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: const [Locale('en'), Locale('ar')],
+          localizationsDelegates: const [
+            GlobalMaterialLocalizations.delegate,
+            GlobalWidgetsLocalizations.delegate,
+            GlobalCupertinoLocalizations.delegate,
+          ],
+          home: Scaffold(
+            body: CustomerReceptionLinkCard(
+              client: client(),
+              gateway: api,
+              store: store,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Link a reception profile'), findsOneWidget);
+      await tester.tap(find.text('Link a reception profile'));
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('receipt_reference')), findsOneWidget);
+      expect(
+        find.textContaining('phone match is insufficient'),
+        findsOneWidget,
+      );
+      await fillCustomer(tester, consent: false);
+      await press(tester, 'submit_claim');
+      expect(
+        api.calls.where(
+          (call) => call['name'] == 'request_offline_customer_claim',
+        ),
+        isEmpty,
+      );
+      expect(store.writes, isEmpty);
+      await press(tester, 'claim_consent');
+      await press(tester, 'submit_claim');
+      expect(
+        api.calls.where(
+          (call) => call['name'] == 'request_offline_customer_claim',
+        ),
+        hasLength(1),
+      );
+      expect(find.textContaining('does not give access'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
     'AR390 customer requires distinct receipt reference and fixed consent',
     (tester) async {
       final api = FakeClaimGateway(), store = MemoryClaimStore();
@@ -311,6 +409,11 @@ void main() {
     expect(find.textContaining('active owner account'), findsOneWidget);
     expect(find.text('Actual reception customer'), findsNothing);
     expect(find.byKey(const ValueKey('approve_with_secret')), findsNothing);
+    expect(
+      find.byKey(const ValueKey('offline_history_runtime_switch')),
+      findsNothing,
+    );
+    expect(find.text('Customer history availability'), findsNothing);
     expect(store.writes, isEmpty);
   });
   testWidgets(
@@ -360,7 +463,7 @@ void main() {
       expect(store.writes, hasLength(1));
       expect(store.writes.single, matches(RegExp(r'^[0-9a-f-]{36}$')));
       expect(
-        find.textContaining('السجلات السابقة والمكافآت ما زالت غير متاحة'),
+        find.textContaining('تمت الموافقة على الهوية فقط'),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
@@ -421,6 +524,75 @@ void main() {
       expect(wonStore.value, claimId);
       await won.acknowledge();
       expect(wonStore.value, isNull);
+    },
+  );
+  test('owner history access switch requires a reason and retries the exact request', () async {
+    final api = FakeClaimGateway()..failRuntime = true;
+    final flow = OwnerOfflineClaimController(
+      gateway: api,
+      store: MemoryClaimStore(),
+    );
+    addTearDown(flow.dispose);
+    await flow.initialize();
+    expect(flow.historyRuntime?['enabled'], isFalse);
+    await flow.setHistoryRuntime(true, 'Owner privacy review');
+    expect(
+      api.calls.where((call) => call['name'] == 'set_offline_history_runtime'),
+      isEmpty,
+    );
+    await flow.setHistoryRuntime(
+      true,
+      'Owner privacy review',
+      acknowledged: true,
+    );
+    expect(flow.canRetryHistoryRuntime, isTrue);
+    final first = api.calls.singleWhere(
+      (call) => call['name'] == 'set_offline_history_runtime',
+    );
+    expect(first['args']['p_expected_version'], 1);
+    expect(first['args']['p_acknowledged'], isTrue);
+    await flow.retryHistoryRuntime();
+    final retries = api.calls
+        .where((call) => call['name'] == 'set_offline_history_runtime')
+        .toList();
+    expect(retries, hasLength(2));
+    expect(retries[1]['args'], retries[0]['args']);
+    expect(flow.canRetryHistoryRuntime, isFalse);
+    expect(flow.historyRuntime?['enabled'], isTrue);
+    expect(flow.historyRuntime?['version'], 2);
+  });
+  testWidgets(
+    'owner screen requires explicit confirmation before enabling history',
+    (tester) async {
+      final api = FakeClaimGateway();
+      await mount(tester, api, MemoryClaimStore(), owner: true);
+      expect(
+        find.byKey(const ValueKey('offline_history_runtime_switch')),
+        findsOneWidget,
+      );
+      await press(tester, 'offline_history_runtime_switch');
+      final button = tester.widget<FilledButton>(
+        find.byKey(const ValueKey('apply_offline_history_runtime')),
+      );
+      expect(
+        button.onPressed,
+        isNull,
+        reason: 'Reason and separate-access acknowledgement are required',
+      );
+      await enter(
+        tester,
+        'offline_history_runtime_reason',
+        'Owner privacy review',
+      );
+      await press(tester, 'offline_history_runtime_acknowledgement');
+      await press(tester, 'apply_offline_history_runtime');
+      expect(api.historyRuntime['enabled'], isTrue);
+      final call = api.calls.singleWhere(
+        (item) => item['name'] == 'set_offline_history_runtime',
+      );
+      expect(call['args']['p_acknowledged'], isTrue);
+      expect(call['args']['p_reason'], 'Owner privacy review');
+      expect(tester.takeException(), isNull);
     },
   );
   testWidgets('owner revokes actual listed link through prepared nonce', (

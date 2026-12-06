@@ -6,6 +6,8 @@ create table auth.users(
   id uuid primary key,
   email text,
   email_confirmed_at timestamptz,
+  invited_at timestamptz,
+  last_sign_in_at timestamptz,
   phone text,
   phone_confirmed_at timestamptz,
   raw_user_meta_data jsonb not null default '{}'::jsonb,
@@ -335,7 +337,7 @@ grant REFERENCES ("year") on public."vehicles" to "service_role";
 grant SELECT ("year") on public."vehicles" to "service_role";
 grant UPDATE ("year") on public."vehicles" to "service_role";
 create table storage.buckets(id text primary key,name text,public boolean,file_size_limit bigint,allowed_mime_types text[]);
-create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text references storage.buckets,name text,owner uuid);
+create table storage.objects(id uuid primary key default gen_random_uuid(),bucket_id text references storage.buckets,name text,owner uuid,metadata jsonb not null default '{}'::jsonb);
 alter table storage.objects enable row level security;
 create function storage.foldername(text) returns text[] language sql immutable as $$ select string_to_array($1,'/') $$;
 

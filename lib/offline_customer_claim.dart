@@ -8,11 +8,11 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'workflow.dart' show newOrderRequestId;
 import 'invoices.dart' show matchesInitialAuthReplay;
 
-const offlineClaimNoticeVersion = 'offline-claim-v1';
+const offlineClaimNoticeVersion = 'offline-claim-v2';
 const offlineClaimNoticeEnglish =
-    'I request owner review to link this reception receipt to my confirmed app account. I consent to this identity review. Phone matching alone is not proof. History and rewards remain unavailable until secure access is implemented.';
+    'I request an owner review to link my reception record to this confirmed app account. Email confirmation supports account identity only; it does not prove ownership of the phone number or profile. If read-only history is enabled, I must give separate consent in the app before my reception history is shown. Points history requires separate consent and never authorizes redemption.';
 const offlineClaimNoticeArabic =
-    'أطلب مراجعة المالك لربط إيصال الاستقبال بحسابي المؤكد في التطبيق وأوافق على مراجعة الهوية. تطابق الهاتف وحده ليس إثباتاً. تبقى السجلات والمكافآت غير متاحة حتى تنفيذ الوصول الآمن.';
+    'أطلب مراجعة المالك لربط سجل الاستقبال بحساب التطبيق المؤكد. تأكيد البريد يثبت هوية الحساب فقط ولا يثبت ملكية رقم الهاتف أو ملف العميل. إذا أتاح المالك سجل الزيارات، فسأقدم موافقة منفصلة داخل التطبيق قبل عرضه. يتطلب سجل النقاط موافقة مستقلة ولا يجيز الاستبدال.';
 
 abstract class OfflineClaimGateway {
   Future<dynamic> rpc(String name, Map<String, dynamic> parameters);
@@ -247,12 +247,18 @@ class OwnerOfflineClaimController extends _ClaimFlow {
   final String? branchId;
   List<Map<String, dynamic>> reviews = [];
   Map<String, dynamic> view = {'state': 'idle'};
+  Map<String, dynamic>? historyRuntime;
+  String? historyRequestId;
   String? _kind;
   Map<String, dynamic>? _payload;
+  Map<String, dynamic>? _historyPayload;
   @override
   void invalidate() {
     reviews = [];
     view = {'state': 'session_changed'};
+    historyRuntime = null;
+    historyRequestId = null;
+    _historyPayload = null;
     _payload = null;
     _kind = null;
     super.invalidate();
@@ -260,6 +266,8 @@ class OwnerOfflineClaimController extends _ClaimFlow {
 
   String get state => view['state']?.toString() ?? 'unknown';
   bool get succeeded => state == 'succeeded';
+  bool get canRetryHistoryRuntime =>
+      historyRequestId != null && _historyPayload != null && !invalidated;
   bool get canRetry =>
       requestId != null &&
       !succeeded &&
@@ -292,6 +300,62 @@ class OwnerOfflineClaimController extends _ClaimFlow {
     }
   }
 
+  Future<void> loadHistoryRuntime() async {
+    try {
+      final value = _map(await rpc('get_offline_history_runtime_context', {}));
+      if (disposed || invalidated) return;
+      historyRuntime = value;
+    } catch (_) {
+      rethrow;
+    }
+  }
+
+  Future<void> _submitHistoryRuntime() async {
+    final payload = _historyPayload;
+    final request = historyRequestId;
+    if (payload == null || request == null) return;
+    final response = _map(await rpc('set_offline_history_runtime', payload));
+    if (response['request_id'] != request ||
+        response['enabled'] != payload['p_enabled']) {
+      throw StateError('History access change receipt mismatch');
+    }
+    historyRuntime = response;
+    historyRequestId = null;
+    _historyPayload = null;
+    await loadReviews();
+  }
+
+  Future<void> setHistoryRuntime(
+    bool enabled,
+    String reason, {
+    bool acknowledged = false,
+  }) => run(() async {
+    if (!initialized || invalidated || historyRuntime == null) return;
+    if (historyRequestId != null) {
+      await _submitHistoryRuntime();
+      return;
+    }
+    final cleanReason = reason.trim();
+    if (cleanReason.length < 10 ||
+        cleanReason.length > 500 ||
+        !acknowledged ||
+        historyRuntime!['enabled'] == enabled) {
+      return;
+    }
+    final request = newOrderRequestId();
+    historyRequestId = request;
+    _historyPayload = {
+      'p_request': request,
+      'p_enabled': enabled,
+      'p_expected_version': (historyRuntime!['version'] as num).toInt(),
+      'p_reason': cleanReason,
+      'p_acknowledged': true,
+    };
+    await _submitHistoryRuntime();
+  });
+
+  Future<void> retryHistoryRuntime() => run(_submitHistoryRuntime);
+
   Future<void> initialize() => run(() async {
     final saved = await store.read();
     if (disposed || invalidated) return;
@@ -306,6 +370,7 @@ class OwnerOfflineClaimController extends _ClaimFlow {
         ),
       );
     }
+    await loadHistoryRuntime();
     await loadReviews();
   });
   Future<void> refresh() => run(() async {
@@ -318,6 +383,7 @@ class OwnerOfflineClaimController extends _ClaimFlow {
         ),
       );
     }
+    await loadHistoryRuntime();
     await loadReviews();
   });
   Future<void> execute() async {
@@ -497,6 +563,48 @@ class CustomerOfflineClaimScreen extends StatefulWidget {
       _CustomerOfflineClaimScreenState();
 }
 
+/// Entry point from the customer account for securely requesting a link to a
+/// service-reception profile. The claim screen still requires receipt evidence
+/// and owner review; this card never links a profile or grants wallet access.
+class CustomerReceptionLinkCard extends StatelessWidget {
+  const CustomerReceptionLinkCard({
+    super.key,
+    required this.client,
+    this.gateway,
+    this.store,
+  });
+  final SupabaseClient client;
+  final OfflineClaimGateway? gateway;
+  final OfflineClaimStore? store;
+
+  @override
+  Widget build(BuildContext context) => Card(
+    child: ListTile(
+      leading: const Icon(Icons.verified_user_outlined),
+      title: Text(
+        _text(context, 'Link a reception profile', 'ربط ملف الاستقبال'),
+      ),
+      subtitle: Text(
+        _text(
+          context,
+          'Request owner review using the original receipt. A phone match alone is not identity proof. Reception history remains locked until the owner enables read-only access and you separately consent; points history has its own consent.',
+          'اطلب مراجعة المالك باستخدام إيصال الاستقبال الأصلي. تطابق الهاتف وحده لا يثبت الهوية. يظل سجل الاستقبال مقفلاً حتى يتيح المالك القراءة فقط وتوافق أنت بشكل منفصل؛ ولسجل النقاط موافقة مستقلة.',
+        ),
+      ),
+      onTap: () => Navigator.push(
+        context,
+        MaterialPageRoute<void>(
+          builder: (_) => CustomerOfflineClaimScreen(
+            client: client,
+            gateway: gateway,
+            store: store,
+          ),
+        ),
+      ),
+    ),
+  );
+}
+
 class _CustomerOfflineClaimScreenState
     extends State<CustomerOfflineClaimScreen> {
   final form = GlobalKey<FormState>();
@@ -563,8 +671,8 @@ class _CustomerOfflineClaimScreenState
       'تم استلام الطلب · مراجعة المالك مطلوبة',
     ),
     'approved_pending_reader_bridge' => t(
-      'Identity evidence approved · access is not available yet',
-      'تمت الموافقة على إثبات الهوية · الوصول غير متاح حالياً',
+      'Identity review approved · history still requires owner enablement and your separate consent',
+      'تمت الموافقة على مراجعة الهوية · يظل سجل الزيارات بحاجة إلى إتاحة المالك وموافقتك المنفصلة',
     ),
     'verification_failed' => t(
       'The evidence could not be confirmed',
@@ -819,8 +927,10 @@ class _OwnerOfflineClaimReviewsScreenState
     extends State<OwnerOfflineClaimReviewsScreen> {
   late final OwnerOfflineClaimController flow;
   final reason = TextEditingController();
+  final historyReason = TextEditingController();
   String? selected, evidence;
-  bool attested = false;
+  bool attested = false, historyAccessAcknowledged = false;
+  bool? historyEnabledChoice;
   StreamSubscription<AuthState>? authSubscription;
   String t(String en, String ar) => _text(context, en, ar);
   @override
@@ -834,9 +944,12 @@ class _OwnerOfflineClaimReviewsScreenState
     )..addListener(changed);
     authSubscription = _watchClaimSession(widget.client, () {
       reason.clear();
+      historyReason.clear();
       selected = null;
       evidence = null;
       attested = false;
+      historyAccessAcknowledged = false;
+      historyEnabledChoice = null;
       flow.invalidate();
     });
     flow.initialize();
@@ -852,6 +965,7 @@ class _OwnerOfflineClaimReviewsScreenState
     flow.removeListener(changed);
     flow.dispose();
     reason.dispose();
+    historyReason.dispose();
     super.dispose();
   }
 
@@ -889,8 +1003,8 @@ class _OwnerOfflineClaimReviewsScreenState
             ),
             Text(switch (status) {
               'approved_pending_reader_bridge' => t(
-                'Evidence approved · access unavailable',
-                'تمت الموافقة على الإثبات · الوصول غير متاح',
+                'Identity approved · customer history access still requires enablement and separate consent',
+                'تمت الموافقة على الهوية · ما زال الوصول إلى سجل العميل يتطلب الإتاحة والموافقة المنفصلة',
               ),
               'rejected' => t('Declined', 'مرفوض'),
               'expired' => t('Expired', 'منتهي المهلة'),
@@ -1081,8 +1195,8 @@ class _OwnerOfflineClaimReviewsScreenState
             if (result?['status'] == 'approved_pending_reader_bridge')
               Text(
                 t(
-                  'Identity evidence approved. Previous history and rewards remain unavailable.',
-                  'تمت الموافقة على إثبات الهوية. السجلات السابقة والمكافآت ما زالت غير متاحة.',
+                  'Identity approved. Reception history requires owner enablement and your separate consent; points use separate consent.',
+                  'تمت الموافقة على الهوية فقط. سجل الزيارات يحتاج إلى إتاحة المالك وموافقتك المنفصلة؛ والنقاط لها موافقة مستقلة.',
                 ),
               ),
             if (result?['status'] == 'revoked')
@@ -1137,6 +1251,7 @@ class _OwnerOfflineClaimReviewsScreenState
   Widget build(BuildContext context) =>
       _page(context, t('Owner identity reviews', 'مراجعات الهوية للمالك'), [
         _boundary(context),
+        if (flow.historyRuntime != null) historyRuntimeCard(),
         if (flow.busy) const LinearProgressIndicator(color: _royal),
         if (flow.invalidated)
           Text(
@@ -1177,4 +1292,171 @@ class _OwnerOfflineClaimReviewsScreenState
           ),
         ...flow.reviews.map(review),
       ]);
+
+  Widget historyRuntimeCard() {
+    final runtime = flow.historyRuntime;
+    final enabled = runtime?['enabled'] == true;
+    final desired = historyEnabledChoice ?? enabled;
+    final canApply =
+        runtime != null &&
+        desired != enabled &&
+        historyReason.text.trim().length >= 10 &&
+        historyAccessAcknowledged &&
+        !flow.busy &&
+        !flow.invalidated &&
+        flow.historyRequestId == null;
+    return Card(
+      color: Colors.white,
+      shape: RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(12),
+        side: const BorderSide(color: _silver),
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Text(
+              t('Customer history availability', 'إتاحة سجل زيارات العملاء'),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            Text(
+              t(
+                'This owner-only switch only makes read-only reception history available to eligible linked accounts. It does not link an account, prove phone ownership, or grant access by itself. Each customer must separately consent to visit history; points history needs its own consent and never enables redemption.',
+                'هذا المفتاح للمالك فقط، ويتيح سجل الاستقبال للقراءة فقط للحسابات المرتبطة المؤهلة. لا يربط الحساب ولا يثبت ملكية الهاتف ولا يمنح الوصول بمفرده. يجب أن يوافق كل عميل على سجل الزيارات بشكل مستقل؛ ولسجل النقاط موافقة منفصلة ولا يسمح بالاستبدال.',
+              ),
+            ),
+            if (runtime == null)
+              Text(
+                t(
+                  'The saved owner setting is not available. Refresh before changing it.',
+                  'إعداد المالك المحفوظ غير متاح. حدّث الصفحة قبل تغييره.',
+                ),
+              )
+            else ...[
+              SwitchListTile(
+                key: const ValueKey('offline_history_runtime_switch'),
+                contentPadding: EdgeInsets.zero,
+                value: desired,
+                onChanged:
+                    flow.busy ||
+                        flow.invalidated ||
+                        flow.historyRequestId != null
+                    ? null
+                    : (value) => setState(() {
+                        historyEnabledChoice = value;
+                        historyAccessAcknowledged = false;
+                        historyReason.clear();
+                      }),
+                title: Text(
+                  enabled
+                      ? t(
+                          'Read-only history is enabled',
+                          'سجل الزيارات متاح للقراءة فقط',
+                        )
+                      : t(
+                          'Read-only history is disabled',
+                          'سجل الزيارات غير متاح',
+                        ),
+                ),
+              ),
+              if (historyEnabledChoice != null && desired != enabled) ...[
+                TextField(
+                  key: const ValueKey('offline_history_runtime_reason'),
+                  controller: historyReason,
+                  enabled: !flow.busy && !flow.invalidated,
+                  maxLength: 500,
+                  minLines: 2,
+                  maxLines: 4,
+                  decoration: InputDecoration(
+                    labelText: t(
+                      'Required reason for this access setting',
+                      'سبب إلزامي لتغيير إعداد الوصول',
+                    ),
+                    border: const OutlineInputBorder(),
+                  ),
+                  onChanged: (_) => setState(() {}),
+                ),
+                CheckboxListTile(
+                  key: const ValueKey(
+                    'offline_history_runtime_acknowledgement',
+                  ),
+                  contentPadding: EdgeInsets.zero,
+                  value: historyAccessAcknowledged,
+                  onChanged: flow.busy || flow.invalidated
+                      ? null
+                      : (value) => setState(
+                          () => historyAccessAcknowledged = value == true,
+                        ),
+                  title: Text(
+                    t(
+                      'I understand this is read-only and still requires separate customer consent.',
+                      'أفهم أن الوصول للقراءة فقط ويتطلب موافقة مستقلة من العميل.',
+                    ),
+                  ),
+                ),
+                _button(
+                  'apply_offline_history_runtime',
+                  desired
+                      ? t(
+                          'Enable read-only history',
+                          'إتاحة سجل الزيارات للقراءة فقط',
+                        )
+                      : t(
+                          'Disable read-only history',
+                          'إيقاف إتاحة سجل الزيارات',
+                        ),
+                  canApply
+                      ? () async {
+                          await flow.setHistoryRuntime(
+                            desired,
+                            historyReason.text,
+                            acknowledged: historyAccessAcknowledged,
+                          );
+                          if (flow.historyRequestId == null && mounted) {
+                            setState(() {
+                              historyEnabledChoice = null;
+                              historyAccessAcknowledged = false;
+                            });
+                            historyReason.clear();
+                          }
+                        }
+                      : null,
+                ),
+              ],
+              Builder(
+                builder: (context) {
+                  final version = runtime['version']?.toString() ?? '—';
+                  final updatedAt = runtime['updated_at'] as String?;
+                  return Text(
+                    '${t('Setting version', 'إصدار الإعداد')}: $version${updatedAt == null ? '' : ' · $updatedAt'}',
+                  );
+                },
+              ),
+              if (runtime['change_reason'] is String)
+                Builder(
+                  builder: (context) {
+                    final changeReason = runtime['change_reason'] as String;
+                    return Text(
+                      '${t('Last owner reason', 'سبب آخر تغيير من المالك')}: $changeReason',
+                    );
+                  },
+                ),
+            ],
+            if (flow.canRetryHistoryRuntime)
+              OutlinedButton(
+                key: const ValueKey('retry_offline_history_runtime'),
+                onPressed: flow.busy ? null : flow.retryHistoryRuntime,
+                child: Text(
+                  t(
+                    'Retry the exact saved change',
+                    'إعادة التغيير المحفوظ نفسه',
+                  ),
+                ),
+              ),
+          ],
+        ),
+      ),
+    );
+  }
 }

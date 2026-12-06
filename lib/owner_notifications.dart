@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
@@ -11,11 +12,21 @@ abstract interface class OwnerCampaignGateway {
   String? get actorId;
   Future<List<Map<String, dynamic>>> listCampaigns();
   Future<List<Map<String, dynamic>>> listOffers();
+  Future<List<Map<String, dynamic>>> listCoupons();
   Future<List<Map<String, dynamic>>> listBranches();
+  Future<Map<String, dynamic>> scheduleClock({
+    String? branchId,
+    String? scheduledAt,
+  });
+  Future<Map<String, dynamic>> previewAudience(Map<String, dynamic> segment);
   Future<List<Map<String, dynamic>>> listRuns(String campaignId);
   Future<String> uploadImage(NotificationCampaignImage image);
   Future<void> insertCampaign(Map<String, dynamic> row);
   Future<void> updateCampaign(String campaignId, Map<String, dynamic> row);
+  Future<Map<String, dynamic>> retryFailedCampaign(
+    String campaignId,
+    String scheduledLocal,
+  );
 }
 
 class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
@@ -48,8 +59,20 @@ class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
     _check();
     final rows = await client
         .from('business_offers')
-        .select('offer_id,name,offer_type,is_active,is_public')
+        .select('offer_id,name,offer_type,branch_id,is_active,is_public')
         .order('name')
+        .limit(200);
+    _check();
+    return List<Map<String, dynamic>>.from(rows);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> listCoupons() async {
+    _check();
+    final rows = await client
+        .from('business_coupons')
+        .select('coupon_id,code,title,branch_id,is_active')
+        .order('code')
         .limit(200);
     _check();
     return List<Map<String, dynamic>>.from(rows);
@@ -60,7 +83,7 @@ class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
     _check();
     final rows = await client
         .from('business_branches')
-        .select('branch_id,name_ar,name_en')
+        .select('branch_id,name_ar,name_en,is_default,time_zone')
         .eq('is_active', true)
         .order('name_ar')
         .limit(100);
@@ -69,18 +92,53 @@ class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
   }
 
   @override
+  Future<Map<String, dynamic>> scheduleClock({
+    String? branchId,
+    String? scheduledAt,
+  }) async {
+    _check();
+    final row = await client.rpc(
+      'get_owner_campaign_schedule_clock',
+      params: {'p_branch': branchId, 'p_scheduled_at': scheduledAt},
+    );
+    _check();
+    if (row is! Map) throw const FormatException('Invalid branch clock');
+    return Map<String, dynamic>.from(row);
+  }
+
+  @override
+  Future<Map<String, dynamic>> previewAudience(
+    Map<String, dynamic> segment,
+  ) async {
+    _check();
+    final value = await client.rpc(
+      'owner_marketing_audience_preview',
+      params: {'p_segment': segment},
+    );
+    _check();
+    if (value is! Map) throw const FormatException('Invalid audience preview');
+    return Map<String, dynamic>.from(value);
+  }
+
+  @override
   Future<List<Map<String, dynamic>>> listRuns(String campaignId) async {
     _check();
-    final rows = await client
-        .from('marketing_campaign_runs')
-        .select(
-          'run_id,scheduled_for,status,started_at,finished_at,recipient_count,accepted_count,failed_count,in_app_count,error_message',
-        )
-        .eq('campaign_id', campaignId)
-        .order('scheduled_for', ascending: false)
-        .limit(30);
+    final result = await client.rpc(
+      'owner_marketing_campaign_metrics',
+      params: {'p_campaign_id': campaignId},
+    );
     _check();
-    return List<Map<String, dynamic>>.from(rows);
+    if (result is! Map || result['scope'] != 'aggregate_only') {
+      throw const FormatException('Invalid campaign metrics response');
+    }
+    final runs = result['runs'];
+    if (runs is! List) {
+      throw const FormatException('Invalid campaign runs response');
+    }
+    return runs
+        .whereType<Map>()
+        .map((row) => Map<String, dynamic>.from(row))
+        .toList(growable: false);
   }
 
   @override
@@ -106,7 +164,23 @@ class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
   @override
   Future<void> insertCampaign(Map<String, dynamic> row) async {
     _check();
-    await client.from('marketing_campaigns').insert(row);
+    try {
+      await client.from('marketing_campaigns').insert(row);
+    } on PostgrestException catch (error) {
+      if (error.code != '23505') rethrow;
+      // A retry after a lost HTTP response can hit the campaign primary key
+      // created by the first request. Accept only an exact replay; never turn
+      // a reused ID with edited content into an update.
+      final campaignId = row['campaign_id'];
+      if (campaignId is! String) rethrow;
+      final existing = await client
+          .from('marketing_campaigns')
+          .select()
+          .eq('campaign_id', campaignId)
+          .maybeSingle();
+      _check();
+      if (existing == null || !_sameCampaignCreate(existing, row)) rethrow;
+    }
     _check();
   }
 
@@ -122,7 +196,66 @@ class SupabaseOwnerCampaignGateway implements OwnerCampaignGateway {
         .eq('campaign_id', campaignId);
     _check();
   }
+
+  @override
+  Future<Map<String, dynamic>> retryFailedCampaign(
+    String campaignId,
+    String scheduledLocal,
+  ) async {
+    _check();
+    final result = await client.rpc(
+      'owner_retry_failed_marketing_campaign',
+      params: {
+        'p_campaign_id': campaignId,
+        'p_scheduled_local': scheduledLocal,
+      },
+    );
+    _check();
+    if (result is! Map || result['status'] != 'scheduled') {
+      throw const FormatException('Failed campaign retry was not confirmed');
+    }
+    return Map<String, dynamic>.from(result);
+  }
 }
+
+const _campaignCreateReplayFields = [
+  'title',
+  'body',
+  'title_en',
+  'body_en',
+  'image_url',
+  'deep_link',
+  'offer_id',
+  'coupon_id',
+  'target_segment',
+  'scheduled_local',
+  'recurrence',
+  'recurrence_ends_at',
+  'status',
+  'created_by',
+  'updated_by',
+];
+
+Object? _canonicalCampaignValue(Object? value) {
+  if (value is Map) {
+    final keys = value.keys.map((key) => '$key').toList()..sort();
+    return <String, Object?>{
+      for (final key in keys) key: _canonicalCampaignValue(value[key]),
+    };
+  }
+  if (value is List) {
+    return value.map(_canonicalCampaignValue).toList(growable: false);
+  }
+  return value;
+}
+
+bool _sameCampaignCreate(Map existing, Map requested) =>
+    existing['campaign_id'] == requested['campaign_id'] &&
+    _campaignCreateReplayFields.every(
+      (field) =>
+          jsonEncode(_canonicalCampaignValue(existing[field])) ==
+          jsonEncode(_canonicalCampaignValue(requested[field])),
+    );
 
 /// Owner-only campaign authoring and scheduling. It never calls a dispatcher.
 class OwnerNotificationsScreen extends StatefulWidget {
@@ -144,6 +277,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
   String? _error;
   List<Map<String, dynamic>> _rows = [];
   List<Map<String, dynamic>> _offers = [];
+  List<Map<String, dynamic>> _coupons = [];
   List<Map<String, dynamic>> _branches = [];
   Map<String, dynamic>? _selected;
   List<Map<String, dynamic>> _runs = [];
@@ -159,12 +293,39 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
   String _segment = 'all';
   String _recurrence = 'once';
   String? _offerId;
+  String? _couponId;
   String? _branchId;
   DateTime _scheduled = DateTime.now().add(const Duration(hours: 1));
+  DateTime? _branchNow;
+  String _scheduleTimeZone = '';
   int _generation = 0;
+  Map<String, dynamic>? _audiencePreview;
+  bool _previewingAudience = false;
+  String? _pendingCreateCampaignId;
+  String? _pendingCreateSignature;
 
   bool get _ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String ar, String en) => _ar ? ar : en;
+
+  String _deliveryFailureSummary(Map<String, dynamic> run) {
+    const fields = [
+      'transient_failure_attempts',
+      'uncertain_failure_attempts',
+      'unregistered_device_failures',
+      'other_failure_attempts',
+    ];
+    if (fields.every((field) => run[field] == null)) return '';
+    final counts = fields
+        .map((field) => int.tryParse('${run[field] ?? 0}') ?? 0)
+        .toList(growable: false);
+    if (counts.every((value) => value == 0)) return '';
+    return '\n${t('نتائج محاولات الأجهزة الفاشلة', 'Failed device attempt outcomes')}: '
+        '${t('مؤقتة', 'transient')} ${counts[0]} · '
+        '${t('غير مؤكدة', 'uncertain')} ${counts[1]} · '
+        '${t('رموز منتهية', 'unregistered')} ${counts[2]} · '
+        '${t('أخرى', 'other')} ${counts[3]}';
+  }
+
   bool get _current =>
       mounted &&
       (widget.client == null || widget.client!.auth.currentUser?.id == _actor);
@@ -205,6 +366,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     try {
       final rows = await _gateway.listCampaigns();
       List<Map<String, dynamic>> offers = [];
+      List<Map<String, dynamic>> coupons = [];
       List<Map<String, dynamic>> branches = [];
       try {
         offers = await _gateway.listOffers();
@@ -213,14 +375,42 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
         // is unavailable; a campaign cannot claim an offer relationship then.
       }
       try {
+        coupons = await _gateway.listCoupons();
+      } catch (_) {
+        // Coupon attribution is optional; ordinary campaign authoring remains available.
+      }
+      try {
         branches = await _gateway.listBranches();
       } catch (_) {
         // Other audience segments remain available if branch reads are denied.
+      }
+      final activeBranchId =
+          _branchId ??
+          branches.cast<Map<String, dynamic>?>().firstWhere(
+                (row) => row?['is_default'] == true,
+                orElse: () => branches.isEmpty ? null : branches.first,
+              )?['branch_id']
+              as String?;
+      if (activeBranchId != null) {
+        try {
+          final clock = await _gateway.scheduleClock(branchId: activeBranchId);
+          final localNow = DateTime.tryParse('${clock['local_now']}');
+          if (localNow != null) {
+            _branchNow = localNow;
+            _scheduleTimeZone = '${clock['time_zone'] ?? ''}';
+            if (_selected == null) {
+              _scheduled = localNow.add(const Duration(hours: 1));
+            }
+          }
+        } catch (_) {
+          // Scheduling fails closed below if the branch clock cannot be read.
+        }
       }
       if (!_current || generation != _generation) return;
       setState(() {
         _rows = rows;
         _offers = offers;
+        _coupons = coupons;
         _branches = branches;
         if (_selected != null) {
           _selected = rows.cast<Map<String, dynamic>?>().firstWhere(
@@ -243,6 +433,25 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       }
     } finally {
       if (_current && generation == _generation) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _refreshScheduleClock(String? branchId) async {
+    try {
+      final clock = await _gateway.scheduleClock(branchId: branchId);
+      final localNow = DateTime.tryParse('${clock['local_now']}');
+      if (!mounted || localNow == null) return;
+      setState(() {
+        _branchNow = localNow;
+        _scheduleTimeZone = '${clock['time_zone'] ?? ''}';
+      });
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _branchNow = null;
+          _scheduleTimeZone = '';
+        });
+      }
     }
   }
 
@@ -351,11 +560,31 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     _customerIds.clear();
     _deepLink.text = '/offers';
     _segment = 'all';
+    _audiencePreview = null;
     _recurrence = 'once';
     _offerId = null;
+    _couponId = null;
     _branchId = null;
     _runs = [];
-    _scheduled = DateTime.now().add(const Duration(hours: 1));
+    _scheduled = (_branchNow ?? DateTime.now()).add(const Duration(hours: 1));
+  }
+
+  String _campaignCreateSignature(Map<String, dynamic> payload) {
+    final stable = Map<String, dynamic>.from(payload)..remove('scheduled_at');
+    return jsonEncode(_canonicalCampaignValue(stable));
+  }
+
+  void startNewCampaign() {
+    if (_pendingCreateCampaignId != null) {
+      setState(
+        () => _error = t(
+          'نتيجة الحفظ السابق غير مؤكدة. حدّث القائمة واختر الحملة قبل إنشاء حملة أخرى.',
+          'The previous save is unconfirmed. Refresh the list and select that campaign before creating another.',
+        ),
+      );
+      return;
+    }
+    setState(clearEditor);
   }
 
   void select(Map<String, dynamic> row) {
@@ -371,15 +600,23 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       _image.text = '${row['image_url'] ?? ''}';
       _deepLink.text = '${row['deep_link'] ?? '/offers'}';
       _segment = '${segment['type'] ?? 'all'}';
+      _audiencePreview = null;
       _recurrence = '${row['recurrence'] ?? 'once'}';
       _offerId = row['offer_id'] as String?;
+      _couponId = row['coupon_id'] as String?;
       _branchId = segment['branch_id'] as String?;
-      _scheduled =
-          DateTime.tryParse('${row['scheduled_at']}')?.toLocal() ??
-          DateTime.now().add(const Duration(hours: 1));
+      _scheduled = row['status'] == 'failed'
+          ? (_branchNow ?? DateTime.now()).add(const Duration(hours: 1))
+          : DateTime.tryParse('${row['scheduled_local']}') ??
+                DateTime.tryParse('${row['scheduled_at']}')?.toLocal() ??
+                (_branchNow ?? DateTime.now()).add(const Duration(hours: 1));
       _customerIds.text = ((segment['customer_ids'] as List?) ?? []).join(', ');
       _days.text = '${segment['days'] ?? 30}';
       _points.text = '${segment['points_before_reward'] ?? 1}';
+      if (row['campaign_id'] == _pendingCreateCampaignId) {
+        _pendingCreateCampaignId = null;
+        _pendingCreateSignature = null;
+      }
     });
     loadRuns('${row['campaign_id']}');
   }
@@ -393,6 +630,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
             .where((e) => e.isNotEmpty)
             .toList(growable: false);
         if (ids.isEmpty ||
+            ids.length > 500 ||
             ids.any(
               (id) => !RegExp(
                 r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
@@ -404,8 +642,9 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       case 'new_customers':
       case 'inactive':
         final days = int.tryParse(_days.text.trim());
-        if (days == null || days < 1 || days > 3650) {
-          throw const FormatException('Days must be between 1 and 3650');
+        final maximumDays = _segment == 'new_customers' ? 365 : 730;
+        if (days == null || days < 1 || days > maximumDays) {
+          throw FormatException('Days must be between 1 and $maximumDays');
         }
         return {'type': _segment, 'days': days};
       case 'loyalty_near_reward':
@@ -426,7 +665,69 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     }
   }
 
-  Future<void> save({required bool schedule, bool immediate = false}) async {
+  Future<void> previewAudience() async {
+    if (_busy || _previewingAudience || !_current) return;
+    Map<String, dynamic> segment;
+    try {
+      segment = segmentValue();
+    } catch (_) {
+      setState(
+        () => _error = t(
+          'بيانات الشريحة غير صالحة.',
+          'The audience segment is invalid.',
+        ),
+      );
+      return;
+    }
+    final requestedSegment = jsonEncode(segment);
+    setState(() {
+      _previewingAudience = true;
+      _audiencePreview = null;
+      _error = null;
+    });
+    try {
+      final value = await _gateway.previewAudience(segment);
+      final optedIn = value['consented_customer_count'];
+      final audience = value['segment_customer_count'];
+      if (optedIn is! num ||
+          !optedIn.isFinite ||
+          audience is! num ||
+          !audience.isFinite ||
+          optedIn < 0 ||
+          audience < 0 ||
+          optedIn != optedIn.roundToDouble() ||
+          audience != audience.roundToDouble() ||
+          optedIn > 9007199254740991 ||
+          audience > 9007199254740991 ||
+          audience > optedIn ||
+          value['scope'] != 'aggregate_only' ||
+          value['delivery_confirmed'] != false ||
+          !_current) {
+        throw const FormatException('Invalid aggregate audience preview');
+      }
+      // Editing the audience while the aggregate RPC is in flight must not
+      // display the old segment's count beside the new segment controls.
+      if (mounted && _current) {
+        final currentSegment = jsonEncode(segmentValue());
+        if (currentSegment == requestedSegment) {
+          setState(() => _audiencePreview = value);
+        }
+      }
+    } catch (_) {
+      if (mounted && _current) {
+        setState(
+          () => _error = t(
+            'تعذرت معاينة الجمهور. لم يتم إرسال إشعار.',
+            'Audience preview failed. No notification was sent.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _previewingAudience = false);
+    }
+  }
+
+  Future<void> save({required bool schedule}) async {
     if (_busy || !_current) return;
     final title = _title.text.trim(), body = _body.text.trim();
     final link = _deepLink.text.trim();
@@ -472,16 +773,33 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       );
       return;
     }
-    if (schedule &&
-        !immediate &&
-        _scheduled.isBefore(DateTime.now().add(const Duration(minutes: 5)))) {
+    Map<String, dynamic> target;
+    try {
+      target = segmentValue();
+    } catch (_) {
       setState(
         () => _error = t(
-          'حدد موعدًا بعد خمس دقائق على الأقل. الإرسال الفوري متوقف لحين الموافقة.',
-          'Choose a time at least five minutes ahead. Immediate sending is disabled pending approval.',
+          'بيانات الشريحة غير صالحة.',
+          'The audience segment is invalid.',
         ),
       );
       return;
+    }
+    if (target['type'] == 'branch' && _offerId != null) {
+      final matchingBranchOffer = _offers.any(
+        (offer) =>
+            offer['offer_id'] == _offerId &&
+            offer['branch_id'] == target['branch_id'],
+      );
+      if (!matchingBranchOffer) {
+        setState(
+          () => _error = t(
+            'العرض المرتبط يجب أن يكون تابعًا للفرع المستهدف نفسه.',
+            'A linked offer must belong to the same targeted branch.',
+          ),
+        );
+        return;
+      }
     }
     if (schedule && _offerId != null) {
       final linked = _offers.where((offer) => offer['offer_id'] == _offerId);
@@ -497,21 +815,54 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
         return;
       }
     }
-    Map<String, dynamic> target;
+    final scheduleBranchId =
+        target['branch_id'] as String? ??
+        _branches.cast<Map<String, dynamic>?>().firstWhere(
+              (row) => row?['is_default'] == true,
+              orElse: () => _branches.isEmpty ? null : _branches.first,
+            )?['branch_id']
+            as String?;
+    Map<String, dynamic> freshClock;
     try {
-      target = segmentValue();
+      if (scheduleBranchId == null) throw StateError('Active branch required');
+      freshClock = await _gateway.scheduleClock(branchId: scheduleBranchId);
     } catch (_) {
       setState(
         () => _error = t(
-          'بيانات الشريحة غير صالحة.',
-          'The audience segment is invalid.',
+          'تعذر التحقق من ساعة الفرع. أعد تحميل الصفحة قبل الحفظ.',
+          'The branch clock could not be verified. Reload before saving.',
+        ),
+      );
+      return;
+    }
+    final branchClock = DateTime.tryParse('${freshClock['local_now']}');
+    if (branchClock == null || '${freshClock['time_zone'] ?? ''}'.isEmpty) {
+      setState(
+        () => _error = t(
+          'ساعة الفرع غير صالحة. لم تُحفظ الحملة.',
+          'The branch clock is invalid. The campaign was not saved.',
+        ),
+      );
+      return;
+    }
+    _branchNow = branchClock;
+    _scheduleTimeZone = '${freshClock['time_zone']}';
+    if (schedule &&
+        _scheduled.isBefore(branchClock.add(const Duration(minutes: 5)))) {
+      setState(
+        () => _error = t(
+          'حدد موعدًا بعد خمس دقائق على الأقل. الإرسال الفوري متوقف لحين الموافقة.',
+          'Choose a time at least five minutes ahead. Immediate sending is disabled pending approval.',
         ),
       );
       return;
     }
     final actor = _gateway.actorId;
     if (actor == null) return;
-    final effectiveScheduled = immediate ? DateTime.now() : _scheduled;
+    final branchLocal = _localTimestamp(_scheduled);
+    // `scheduled_at` satisfies the non-null legacy API column. The database
+    // trigger canonicalizes it from the explicit branch-local timestamp.
+    final scheduleClock = DateTime.now().toUtc().toIso8601String();
     final payload = <String, dynamic>{
       'title': title,
       'body': body,
@@ -520,10 +871,10 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       'image_url': image.isEmpty ? null : image,
       'deep_link': link,
       'offer_id': _offerId,
+      'coupon_id': _couponId,
       'target_segment': target,
-      'scheduled_at': effectiveScheduled.toUtc().toIso8601String(),
-      'next_scheduled_at': effectiveScheduled.toUtc().toIso8601String(),
-      'time_zone': 'Africa/Cairo',
+      'scheduled_at': scheduleClock,
+      'scheduled_local': branchLocal,
       'recurrence': _recurrence,
       'status': schedule ? 'scheduled' : 'draft',
       'updated_by': actor,
@@ -536,9 +887,24 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     });
     try {
       if (_selected == null) {
-        payload['campaign_id'] = newOrderRequestId();
         payload['created_by'] = actor;
+        final signature = _campaignCreateSignature(payload);
+        if (_pendingCreateCampaignId != null &&
+            _pendingCreateSignature != signature) {
+          setState(
+            () => _error = t(
+              'نتيجة الحفظ السابق غير مؤكدة. لا تغيّر المحتوى أو الموعد؛ حدّث القائمة واختر الحملة أولاً.',
+              'The previous save is unconfirmed. Keep its content and schedule unchanged; refresh and select the campaign first.',
+            ),
+          );
+          return;
+        }
+        _pendingCreateSignature ??= signature;
+        _pendingCreateCampaignId ??= newOrderRequestId();
+        payload['campaign_id'] = _pendingCreateCampaignId;
         await _gateway.insertCampaign(payload);
+        _pendingCreateCampaignId = null;
+        _pendingCreateSignature = null;
       } else {
         await _gateway.updateCampaign('${_selected!['campaign_id']}', payload);
       }
@@ -549,8 +915,8 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
       if (_current && generation == _generation) {
         setState(
           () => _error = t(
-            'لم نتأكد من الحفظ. لم يتم استدعاء خدمة إرسال الإشعارات.',
-            'Save was not confirmed. No notification dispatcher was called.',
+            'لم نتأكد من الحفظ. أعد المحاولة بالمحتوى نفسه؛ لم يتم استدعاء خدمة الإرسال.',
+            'Save was not confirmed. Retry with the same content; no notification dispatcher was called.',
           ),
         );
       }
@@ -594,13 +960,78 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     }
   }
 
+  Future<void> retryFailedCampaign() async {
+    final campaign = _selected;
+    if (campaign == null ||
+        campaign['status'] != 'failed' ||
+        _busy ||
+        !_current) {
+      return;
+    }
+    final campaignId = '${campaign['campaign_id']}';
+    final segment = Map<String, dynamic>.from(
+      campaign['target_segment'] as Map? ?? const <String, dynamic>{},
+    );
+    final branchId =
+        segment['branch_id'] as String? ??
+        _branches.cast<Map<String, dynamic>?>().firstWhere(
+              (row) => row?['is_default'] == true,
+              orElse: () => _branches.isEmpty ? null : _branches.first,
+            )?['branch_id']
+            as String?;
+    final generation = ++_generation;
+    setState(() {
+      _busy = true;
+      _error = null;
+    });
+    try {
+      if (branchId == null) throw StateError('Active campaign branch required');
+      final clock = await _gateway.scheduleClock(branchId: branchId);
+      final branchNow = DateTime.tryParse('${clock['local_now']}');
+      if (branchNow == null || '${clock['time_zone'] ?? ''}'.isEmpty) {
+        throw const FormatException('Invalid branch clock');
+      }
+      if (_scheduled.isBefore(branchNow.add(const Duration(minutes: 5)))) {
+        throw const FormatException(
+          'Retry schedule is less than five minutes ahead',
+        );
+      }
+      if (!_current || generation != _generation) return;
+      await _gateway.retryFailedCampaign(
+        campaignId,
+        _localTimestamp(_scheduled),
+      );
+      if (!_current || generation != _generation) return;
+      setState(() => _busy = false);
+      await load();
+    } catch (_) {
+      if (_current && generation == _generation) {
+        setState(
+          () => _error = t(
+            'لم تُجدول الإعادة. يسمح الخادم بها فقط عند تأكد فشل جميع محاولات Push المؤقتة وعدم تسليم أي إشعار؛ لا يُعاد إرسال نتيجة مجهولة.',
+            'Retry was not scheduled. The server allows only confirmed transient Push failures with no prior delivery; uncertain outcomes are never resent.',
+          ),
+        );
+      }
+    } finally {
+      if (_current && generation == _generation) setState(() => _busy = false);
+    }
+  }
+
   String localDate(dynamic value) {
-    final date = DateTime.tryParse('$value')?.toLocal();
+    final raw = '$value';
+    final branchLocal =
+        !raw.endsWith('Z') && !RegExp(r'[+-]\d\d:\d\d$').hasMatch(raw);
+    final date = DateTime.tryParse(raw);
     if (date == null) return '—';
+    final shown = branchLocal ? date : date.toLocal();
     final digits =
-        '${date.year}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')} ${date.hour.toString().padLeft(2, '0')}:${date.minute.toString().padLeft(2, '0')}';
+        '${shown.year}-${shown.month.toString().padLeft(2, '0')}-${shown.day.toString().padLeft(2, '0')} ${shown.hour.toString().padLeft(2, '0')}:${shown.minute.toString().padLeft(2, '0')}';
     return digits;
   }
+
+  String _localTimestamp(DateTime value) =>
+      '${value.year.toString().padLeft(4, '0')}-${value.month.toString().padLeft(2, '0')}-${value.day.toString().padLeft(2, '0')}T${value.hour.toString().padLeft(2, '0')}:${value.minute.toString().padLeft(2, '0')}:00';
 
   Widget field(
     TextEditingController controller,
@@ -613,6 +1044,9 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
     controller: controller,
     maxLines: maxLines,
     maxLength: maxLength,
+    onChanged: (_) {
+      if (_audiencePreview != null) setState(() => _audiencePreview = null);
+    },
     decoration: InputDecoration(labelText: t(ar, en), hintText: hint),
   );
 
@@ -679,6 +1113,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
             hint: '/offers or /booking',
           ),
           DropdownButtonFormField<String?>(
+            key: const ValueKey('campaign-linked-offer'),
             isExpanded: true,
             initialValue: _offerId,
             decoration: InputDecoration(
@@ -686,13 +1121,21 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                 'العرض المرتبط (اختياري)',
                 'Linked offer (optional)',
               ),
+              helperText: t(
+                'في حملة فرع محدد، يجب أن يتبع العرض الفرع نفسه.',
+                'For a branch campaign, the linked offer must belong to that branch.',
+              ),
             ),
             items: [
               DropdownMenuItem<String?>(
                 value: null,
                 child: Text(t('بدون عرض مرتبط', 'No linked offer')),
               ),
-              for (final offer in _offers)
+              for (final offer in _offers.where((offer) {
+                if (_segment != 'branch' || _branchId == null) return true;
+                return offer['branch_id'] == _branchId ||
+                    offer['offer_id'] == _offerId;
+              }))
                 DropdownMenuItem<String?>(
                   value: '${offer['offer_id']}',
                   child: Text(
@@ -705,6 +1148,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                 : (value) => setState(() => _offerId = value),
           ),
           DropdownButtonFormField<String>(
+            key: const ValueKey('campaign-audience-segment'),
             isExpanded: true,
             initialValue: _segment,
             decoration: InputDecoration(
@@ -747,7 +1191,23 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
             ],
             onChanged: _busy
                 ? null
-                : (v) => setState(() => _segment = v ?? 'all'),
+                : (v) {
+                    final segment = v ?? 'all';
+                    final defaultBranch =
+                        _branches
+                                .where((row) => row['is_default'] == true)
+                                .firstOrNull?['branch_id']
+                            as String?;
+                    setState(() {
+                      _segment = segment;
+                      _audiencePreview = null;
+                      if (segment != 'branch') _branchId = null;
+                      if (segment != 'branch') _couponId = null;
+                    });
+                    if (segment != 'branch') {
+                      _refreshScheduleClock(defaultBranch);
+                    }
+                  },
           ),
           if (_segment == 'branch')
             DropdownButtonFormField<String?>(
@@ -766,7 +1226,62 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
               ],
               onChanged: _busy
                   ? null
-                  : (value) => setState(() => _branchId = value),
+                  : (value) {
+                      if (value == null) return;
+                      setState(() {
+                        _branchId = value;
+                        if (_offerId != null &&
+                            !_offers.any(
+                              (offer) =>
+                                  offer['offer_id'] == _offerId &&
+                                  offer['branch_id'] == value,
+                            )) {
+                          _offerId = null;
+                        }
+                        if (!_coupons.any(
+                          (coupon) =>
+                              coupon['coupon_id'] == _couponId &&
+                              coupon['branch_id'] == value,
+                        )) {
+                          _couponId = null;
+                        }
+                        _audiencePreview = null;
+                      });
+                      _refreshScheduleClock(value);
+                    },
+            ),
+          if (_segment == 'branch')
+            DropdownButtonFormField<String?>(
+              key: const ValueKey('campaign-coupon-attribution'),
+              isExpanded: true,
+              initialValue: _couponId,
+              decoration: InputDecoration(
+                labelText: t(
+                  'كوبون مرتبط للقياس (اختياري)',
+                  'Linked coupon for measurement (optional)',
+                ),
+                helperText: t(
+                  'يجب أن يكون الكوبون تابعًا للفرع نفسه. لا يعني الاستخدام أن الحملة سببت الشراء.',
+                  'Coupon must belong to this branch. Use does not prove the campaign caused the order.',
+                ),
+              ),
+              items: [
+                DropdownMenuItem<String?>(
+                  value: null,
+                  child: Text(t('بدون كوبون مرتبط', 'No linked coupon')),
+                ),
+                for (final coupon in _coupons.where(
+                  (row) =>
+                      row['branch_id'] == _branchId && row['is_active'] == true,
+                ))
+                  DropdownMenuItem<String?>(
+                    value: '${coupon['coupon_id']}',
+                    child: Text('${coupon['code']} · ${coupon['title']}'),
+                  ),
+              ],
+              onChanged: _busy
+                  ? null
+                  : (value) => setState(() => _couponId = value),
             ),
           if (_segment == 'selected')
             field(
@@ -782,6 +1297,35 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
               _points,
               'عدد النقاط المتبقية للمكافأة',
               'Points before reward',
+            ),
+          OutlinedButton.icon(
+            key: const ValueKey('campaign-audience-preview'),
+            onPressed: _busy || _previewingAudience ? null : previewAudience,
+            icon: _previewingAudience
+                ? const SizedBox.square(
+                    dimension: 18,
+                    child: CircularProgressIndicator(strokeWidth: 2),
+                  )
+                : const Icon(Icons.groups_outlined),
+            label: Text(
+              t(
+                'معاينة حجم الجمهور الموافق',
+                'Preview consented audience size',
+              ),
+            ),
+          ),
+          if (_audiencePreview case final preview?)
+            Card(
+              key: const ValueKey('campaign-audience-preview-result'),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Text(
+                  t(
+                    'ضمن الشريحة: ${preview['segment_customer_count']} من ${preview['consented_customer_count']} عميلًا وافق على التسويق. هذه معاينة إجمالية فقط؛ لا تؤكد الإرسال أو توفر قناة التوصيل.',
+                    'Segment: ${preview['segment_customer_count']} of ${preview['consented_customer_count']} customers with marketing consent. Aggregate preview only; it does not confirm delivery or channel availability.',
+                  ),
+                ),
+              ),
             ),
           DropdownButtonFormField<String>(
             isExpanded: true,
@@ -816,8 +1360,10 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                     final date = await showDatePicker(
                       context: context,
                       initialDate: _scheduled,
-                      firstDate: DateTime.now(),
-                      lastDate: DateTime.now().add(const Duration(days: 365)),
+                      firstDate: _branchNow ?? DateTime.now(),
+                      lastDate: (_branchNow ?? DateTime.now()).add(
+                        const Duration(days: 365),
+                      ),
                     );
                     if (date == null || !mounted) return;
                     final time = await showTimePicker(
@@ -838,7 +1384,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                   },
             icon: const Icon(Icons.schedule),
             label: Text(
-              '${t('موعد الإرسال', 'Scheduled for')}: ${localDate(_scheduled.toUtc())}',
+              '${t('موعد الإرسال', 'Scheduled for')}: ${_localTimestamp(_scheduled).replaceFirst('T', ' ')}${_scheduleTimeZone.isEmpty ? '' : ' · $_scheduleTimeZone'}',
             ),
           ),
           if (_image.text.trim().isNotEmpty &&
@@ -906,22 +1452,22 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
               ),
               FilledButton.tonalIcon(
                 key: const ValueKey('campaign-send-now'),
-                onPressed: _busy
-                    ? null
-                    : () => save(schedule: true, immediate: true),
+                onPressed: null,
                 icon: const Icon(Icons.send_outlined),
-                label: Text(t('إرسال فورًا', 'Send now')),
+                label: Text(
+                  t('الإرسال الفوري متوقف', 'Immediate sending disabled'),
+                ),
               ),
               OutlinedButton(
-                onPressed: _busy ? null : () => setState(clearEditor),
+                onPressed: _busy ? null : startNewCampaign,
                 child: Text(t('إشعار جديد', 'New notification')),
               ),
             ],
           ),
           Text(
             t(
-              'زر الإرسال الفوري يضع الحملة في قائمة التنفيذ الآن؛ بوابات التوصيل الخارجية والداخلية مغلقة على QA حتى الموافقة.',
-              'Send now queues the campaign for execution. External and in-app delivery gates remain closed on QA until approved.',
+              'الإرسال الفوري غير متاح. استخدم الجدولة بعد مراجعة المحتوى والجمهور والتوقيت.',
+              'Immediate dispatch is unavailable. Use scheduled delivery after reviewing the content, audience, and timing.',
             ),
             style: const TextStyle(color: Color(0xff174b83)),
           ),
@@ -971,13 +1517,20 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                   selected: _selected?['campaign_id'] == row['campaign_id'],
                   title: Text('${row['title'] ?? ''}'),
                   subtitle: Text(
-                    '${row['status'] ?? 'draft'} · ${localDate(row['scheduled_at'])}',
+                    '${row['status'] ?? 'draft'} · ${localDate(row['scheduled_local'] ?? row['scheduled_at'])}',
                   ),
                   onTap: _busy ? null : () => select(row),
                   trailing: const Icon(Icons.chevron_right),
                 ),
               ),
             if (_selected != null) ...[
+              if (_selected!['status'] == 'failed')
+                FilledButton.tonalIcon(
+                  key: const ValueKey('campaign-retry-failed'),
+                  onPressed: _busy ? null : retryFailedCampaign,
+                  icon: const Icon(Icons.schedule_send_outlined),
+                  label: Text(t('جدولة إعادة آمنة', 'Schedule safe retry')),
+                ),
               Wrap(
                 spacing: 8,
                 children: [
@@ -999,6 +1552,13 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                 t('سجل التشغيل', 'Run history'),
                 style: Theme.of(context).textTheme.titleMedium,
               ),
+              Text(
+                t(
+                  'الفتح يعني مشاهدة عنصر داخل التطبيق. استخدام الكوبون بعد الإرسال يُعرض فقط لحملة مرتبطة بفرع وكوبون نشط، ولا يثبت أن الحملة سببت الطلب أو أن الطلب مدفوع.',
+                  'Opens mean an in-app item view. Post-send coupon use is shown only for a campaign linked to a branch and active coupon; it does not prove campaign causation or payment.',
+                ),
+                key: const ValueKey('campaign-attribution-limitation'),
+              ),
               if (_runs.isEmpty)
                 Text(
                   t(
@@ -1018,7 +1578,7 @@ class _OwnerNotificationsScreenState extends State<OwnerNotificationsScreen> {
                     '${run['status']} · ${localDate(run['scheduled_for'])}',
                   ),
                   subtitle: Text(
-                    '${t('المستلمون', 'Recipients')}: ${run['recipient_count'] ?? 0} · ${t('مقبول من FCM', 'FCM accepted')}: ${run['accepted_count'] ?? 0} · ${t('داخل التطبيق', 'In-app')}: ${run['in_app_count'] ?? 0} · ${t('فشل Push', 'Push failed')}: ${run['failed_count'] ?? 0}',
+                    '${t('المستلمون', 'Recipients')}: ${run['recipient_count'] ?? 0} · ${t('قبول مزود Push', 'Push provider accepted')}: ${run['accepted_count'] ?? 0} · ${t('داخل التطبيق', 'In-app')}: ${run['in_app_count'] ?? 0} · ${t('فتح داخل التطبيق', 'In-app opens')}: ${run['opened_count'] ?? 0}${run['open_rate_percent'] == null ? '' : ' (${run['open_rate_percent']}%)'} · ${t('فشل Push', 'Push failed')}: ${run['failed_count'] ?? 0}${run['coupon_redemption_order_count'] == null ? '' : ' · ${t('طلبات بالكوبون بعد الإرسال', 'Post-send coupon orders')}: ${run['coupon_redemption_order_count']} (${run['coupon_discount_amount'] ?? 0} EGP)'}${_deliveryFailureSummary(run)}',
                     // Push provider acceptance and in-app delivery are separate
                     // facts; neither is presented as a device-open count.
                   ),

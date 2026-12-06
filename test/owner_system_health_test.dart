@@ -52,6 +52,7 @@ class Gateway implements OwnerSystemHealthGateway {
 Map<String, dynamic> data({
   String state = 'working',
   String reason = 'recent_execution_observed',
+  String? branchId = 'actual-branch',
 }) => {
   'checked_at': '2026-11-15T00:35:00Z',
   'database_probe': {
@@ -86,6 +87,29 @@ Map<String, dynamic> data({
       'financial_correctness',
     ])
       key: {'state': 'not_checked'},
+  },
+  'operational_queues': {
+    'checked_at': '2026-11-15T00:35:00Z',
+    'source': 'recorded_operational_queue_rows',
+    'scope': 'queue_state_counts_only',
+    'branch_id': branchId,
+    'queues': {
+      for (final key in [
+        'customer_push',
+        'receipt_print',
+        'document_expiry',
+        'marketing_campaigns',
+      ])
+        key: {
+          'state': 'no_open_failures_recorded',
+          'queued_count': 0,
+          'failed_count': 0,
+        },
+    },
+    'auth_access_attempts': {
+      'state': 'not_checked',
+      'source': 'managed_auth_logs_not_connected',
+    },
   },
 };
 void main() {
@@ -183,6 +207,47 @@ void main() {
     await t.pumpWidget(const SizedBox());
   });
   testWidgets(
+    'recorded queue errors are shown and Auth logs remain not checked',
+    (t) async {
+      final sample = data();
+      final queues = sample['operational_queues'] as Map<String, dynamic>;
+      final queueRows = queues['queues'] as Map<String, dynamic>;
+      queueRows['customer_push'] = {
+        'state': 'needs_review',
+        'queued_count': 1,
+        'sending_count': 0,
+        'failed_count': 2,
+        'stale_sending_count': 0,
+      };
+      final g = Gateway()..handler = (_) async => sample;
+      await show(t, g);
+      await t.scrollUntilVisible(
+        find.textContaining('Failed sign-in attempts'),
+        250,
+      );
+      expect(
+        find.textContaining(
+          'Customer notifications: Recorded failures need review',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Customer notifications · failed_count: 2'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Failed sign-in attempts: Not checked'),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Managed Auth logs are not connected'),
+        findsOneWidget,
+      );
+      expect(t.takeException(), isNull);
+      await t.pumpWidget(const SizedBox());
+    },
+  );
+  testWidgets(
     'refresh clears prior evidence immediately and failed request never keeps green data',
     (t) async {
       final g = Gateway()..handler = (_) async => data();
@@ -216,7 +281,7 @@ void main() {
       await t.pump();
       auth.events.add(AuthState(AuthChangeEvent.signedIn, auth.currentSession));
       await t.pump();
-      pending.complete(data());
+      pending.complete(data(branchId: null));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('worker_state')), findsOneWidget);
       final later = Completer<Map<String, dynamic>>();
@@ -228,7 +293,7 @@ void main() {
         AuthState(AuthChangeEvent.tokenRefreshed, auth.currentSession),
       );
       await t.pump();
-      later.complete(data());
+      later.complete(data(branchId: null));
       await t.pumpAndSettle();
       expect(find.byKey(const ValueKey('worker_state')), findsNothing);
       expect(find.textContaining('Session changed'), findsOneWidget);

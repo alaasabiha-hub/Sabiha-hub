@@ -61,6 +61,34 @@ void main() {
     expect(sheet, contains('Unpaid service credits'));
     expect(sheet, contains('Tax included in credits'));
   });
+  test('loyalty redemption exports remain separate from manual discounts', () {
+    final loyalty = {
+      ...report,
+      'contains_reviewed_cashier': true,
+      'manual_discounts': 10,
+      'loyalty_discount_payable': 13,
+      'loyalty_discount_gross': 14,
+      'loyalty_points_redeemed': 20,
+    };
+    final keys = reportMetrics(loyalty).map((metric) => metric.$1).toSet();
+    expect(
+      keys,
+      containsAll([
+        'manual_discounts',
+        'loyalty_discount_payable',
+        'loyalty_discount_gross',
+        'loyalty_points_redeemed',
+      ]),
+    );
+    final archive = ZipDecoder().decodeBytes(buildSalesReportWorkbook(loyalty));
+    final sheet = utf8.decode(
+      archive.findFile('xl/worksheets/sheet1.xml')!.content as List<int>,
+    );
+    expect(sheet, contains('Redeemed-points discount'));
+    expect(sheet, contains('Manual discounts'));
+    expect(sheet, contains('<v>13</v>'));
+    expect(sheet, contains('<v>10</v>'));
+  });
   test(
     'Reviewed metrics retain subcent precision and hide unauthorized costs',
     () {
@@ -190,9 +218,27 @@ void main() {
         {'invoice_id': 'INV-1', 'total': 150.25, 'service_name': '=LABEL()'},
       ],
       'payment_events': [
-        {'invoice_id': 'INV-1', 'method': 'cash', 'amount': 150.25},
+        {
+          'invoice_id': 'INV-1',
+          'method': 'cash',
+          'amount': 150.25,
+          'cash_tendered': 175,
+          'change_given': 24.75,
+        },
       ],
-      'shifts': [],
+      'shifts': [
+        {
+          'shift_id': 'SHIFT-1',
+          'status': 'closed',
+          'expected_cash': 150.25,
+          'actual_cash': 150.25,
+          'difference': 0,
+          'cash_tendered_total': 175,
+          'cash_collected_tender_total': 150.25,
+          'change_given_total': 24.75,
+          'cash_tender_missing_records': 0,
+        },
+      ],
       'bookings': [],
     };
     final archive = ZipDecoder().decodeBytes(
@@ -214,10 +260,142 @@ void main() {
     );
     expect(relations, contains('rId7'));
     expect(archive.findFile('xl/worksheets/sheet6.xml'), isNotNull);
+    final exportedSheets = archive.files
+        .where((file) => file.name.startsWith('xl/worksheets/sheet'))
+        .map((file) => utf8.decode(file.content as List<int>))
+        .join('\n');
+    expect(exportedSheets, contains('<v>175</v>'));
+    expect(exportedSheets, contains('<v>150.25</v>'));
+    expect(exportedSheets, contains('<v>24.75</v>'));
+  });
+  test('itemized sales mix is exported with legacy gaps explicit', () {
+    final exported = {
+      ...report,
+      'itemized_sales_mix': {
+        'basis':
+            'immutable_cashier_quote_lines_after_line_discounts_and_returns',
+        'unitemized_invoice_count': 1,
+        'unitemized_net_invoice_value': 45,
+        'items': [
+          {
+            'item_name': 'QA Product A',
+            'source_basis': 'cashier_snapshot',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 2,
+            'quantity_refunded': 1,
+            'quantity_credited': 0,
+            'quantity_net': 1,
+            'billed_before_discount': 100,
+            'discounts': 10,
+            'refunds': 15,
+            'unpaid_credits': 0,
+            'net_invoice_value': 75,
+          },
+          {
+            'item_name': 'Legacy Item A',
+            'source_basis': 'legacy_order_line_gross_only',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 2,
+            'quantity_refunded': null,
+            'quantity_credited': null,
+            'quantity_net': 2,
+            'billed_before_discount': 60,
+            'discounts': null,
+            'refunds': null,
+            'unpaid_credits': null,
+            'net_invoice_value': null,
+          },
+          {
+            'item_name': 'QA Product B',
+            'source_basis': 'cashier_full_refund_line_value_unallocated',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 1,
+            'quantity_refunded': 1,
+            'quantity_credited': 0,
+            'quantity_net': 0,
+            'billed_before_discount': 45,
+            'discounts': 0,
+            'refunds': null,
+            'unpaid_credits': 0,
+            'net_invoice_value': null,
+          },
+        ],
+      },
+    };
+    final archive = ZipDecoder().decodeBytes(
+      buildSalesReportWorkbook(exported),
+    );
+    final workbook = utf8.decode(
+      archive.findFile('xl/workbook.xml')!.content as List<int>,
+    );
+    expect(workbook, contains('Itemized sales mix'));
+    final itemSheet = utf8.decode(
+      archive.findFile('xl/worksheets/sheet3.xml')!.content as List<int>,
+    );
+    expect(itemSheet, contains('QA Product A'));
+    expect(itemSheet, contains('<v>75</v>'));
+    expect(itemSheet, contains('Legacy Item A'));
+    expect(itemSheet, contains('QA Product B'));
+    expect(itemSheet, contains('Full invoice refund; line value unallocated'));
+    expect(itemSheet, contains('Not allocated'));
+    final summary = utf8.decode(
+      archive.findFile('xl/worksheets/sheet1.xml')!.content as List<int>,
+    );
+    expect(summary, contains('Unitemized invoice count'));
+    expect(summary, contains('<v>45</v>'));
   });
   test('PDF uses original logo/font and produces a real A4 document', () async {
+    final itemizedReport = {
+      ...report,
+      'itemized_sales_mix': {
+        'unitemized_invoice_count': 1,
+        'unitemized_net_invoice_value': 45,
+        'items': [
+          {
+            'item_name': 'QA Product A',
+            'source_basis': 'cashier_snapshot',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 2,
+            'quantity_refunded': 1,
+            'quantity_credited': 0,
+            'discounts': 10,
+            'refunds': 15,
+            'net_invoice_value': 75,
+          },
+          {
+            'item_name': 'Legacy Item A',
+            'source_basis': 'legacy_order_line_gross_only',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 2,
+            'quantity_refunded': null,
+            'quantity_credited': null,
+            'discounts': null,
+            'refunds': null,
+            'net_invoice_value': null,
+          },
+          {
+            'item_name': 'QA Product B',
+            'source_basis': 'cashier_full_refund_line_value_unallocated',
+            'item_type': 'product',
+            'invoice_count': 1,
+            'quantity_sold': 1,
+            'quantity_refunded': 1,
+            'quantity_credited': 0,
+            'discounts': 0,
+            'refunds': null,
+            'unpaid_credits': 0,
+            'net_invoice_value': null,
+          },
+        ],
+      },
+    };
     final bytes = await buildSalesReportPdf(
-      report,
+      itemizedReport,
       (await rootBundle.load('assets/NotoNaskhArabic-Regular.ttf')).buffer
           .asUint8List(),
       (await rootBundle.load('assets/sabiha_brand_approved.png')).buffer

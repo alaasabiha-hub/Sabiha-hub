@@ -159,6 +159,20 @@ function messageFor(
   };
 }
 
+/** Date-only document deadlines are evaluated in the configured primary branch timezone. */
+export function branchLocalDate(timeZone: string, now = new Date()): string {
+  const parts = new Intl.DateTimeFormat("en-CA", {
+    timeZone,
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).formatToParts(now);
+  const part = (type: string) => parts.find((item) => item.type === type)?.value;
+  const year = part("year"), month = part("month"), day = part("day");
+  if (!year || !month || !day) throw new Error("Branch date is unavailable.");
+  return `${year}-${month}-${day}`;
+}
+
 export async function handleRequest(request: Request): Promise<Response> {
   if (request.method === "OPTIONS") {
     return new Response("ok", { headers: cors });
@@ -195,6 +209,14 @@ export async function handleRequest(request: Request): Promise<Response> {
       headers: new Headers([...h, ...new Headers(init.headers)]),
     });
   try {
+    const branches = await rest(
+      "business_branches?select=time_zone&is_default=eq.true&is_active=eq.true&limit=1",
+    ) as { time_zone: string }[];
+    const timeZone = branches[0]?.time_zone;
+    if (!timeZone) {
+      return reply(503, { error: "Active primary branch timezone is unavailable." });
+    }
+    const today = branchLocalDate(timeZone);
     const owners = await rest(
       "staff_profiles?select=user_id&role=eq.owner&is_active=eq.true",
     ) as { user_id: string }[];
@@ -220,7 +242,7 @@ export async function handleRequest(request: Request): Promise<Response> {
     const alerts = await rest("rpc/claim_due_business_document_alerts", {
       method: "POST",
       body: JSON.stringify({
-        p_today: new Date().toISOString().slice(0, 10),
+        p_today: today,
         p_limit: 100,
       }),
     }) as Alert[];

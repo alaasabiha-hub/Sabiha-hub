@@ -110,7 +110,10 @@ void main() {
       final x = Transport();
       var pending = Completer<int>();
       x.handler = () => pending.future;
-      final c = AppInboxLiveController(transport: x);
+      final c = AppInboxLiveController(
+        transport: x,
+        fallback: const Duration(seconds: 20),
+      );
       c.visibility(visible: true, foreground: true);
       await t.pump();
       expect(x.reads, 1);
@@ -140,7 +143,10 @@ void main() {
     'visibility and foreground stop reads and fallback; resume refreshes dirty state',
     (t) async {
       final x = Transport();
-      final c = AppInboxLiveController(transport: x);
+      final c = AppInboxLiveController(
+        transport: x,
+        fallback: const Duration(seconds: 20),
+      );
       c.visibility(visible: true, foreground: true);
       await t.pump();
       expect(x.reads, 1);
@@ -180,6 +186,35 @@ void main() {
       c.dispose();
     },
   );
+  testWidgets('failed inbox reads coalesce realtime bursts and back off', (
+    t,
+  ) async {
+    final x = Transport();
+    final c = AppInboxLiveController(
+      transport: x,
+      now: () => t.binding.clock.now(),
+    );
+    c.visibility(visible: true, foreground: true);
+    await t.pump();
+    expect(x.reads, 1);
+    x.handler = () async => throw StateError('offline');
+    x.hint!();
+    await t.pump(const Duration(milliseconds: 150));
+    await t.pump();
+    expect(x.reads, 2);
+    for (var i = 0; i < 20; i++) {
+      x.hint!();
+    }
+    await t.pump(const Duration(seconds: 14));
+    expect(x.reads, 2);
+    x.handler = () async => 4;
+    await t.pump(const Duration(seconds: 2));
+    await t.pump();
+    expect(x.reads, 3);
+    expect(c.unread, 4);
+    expect(c.failed, false);
+    c.dispose();
+  });
   testWidgets(
     'invalidation unsubscribes zeros and rejects late old actor result',
     (t) async {

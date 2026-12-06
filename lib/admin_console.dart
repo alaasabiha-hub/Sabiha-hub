@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
@@ -6,8 +7,12 @@ import 'package:file_picker/file_picker.dart';
 import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'api_retry_backoff.dart';
+import 'owner_sales_live.dart';
+
 import 'report_exports.dart';
 import 'inventory_purchasing.dart';
+import 'owner_resource_maintenance.dart';
 import 'app_config.dart';
 import 'welcome_ui.dart' show approvedBrandAsset;
 
@@ -18,6 +23,57 @@ const adminNavy = Color(0xff071a36),
     adminInk = Color(0xff101820);
 String adminText(BuildContext c, String ar, String en) =>
     Localizations.localeOf(c).languageCode == 'ar' ? ar : en;
+ThemeData sabihaAdminTheme({required bool compactDesktop}) => ThemeData(
+  useMaterial3: true,
+  colorScheme: ColorScheme.fromSeed(
+    seedColor: adminRoyal,
+    brightness: Brightness.light,
+  ).copyWith(primary: adminRoyal, secondary: adminAccent, onSurface: adminInk),
+  scaffoldBackgroundColor: const Color(0xfff1f3f5),
+  fontFamily: 'Arial',
+  visualDensity: compactDesktop
+      ? VisualDensity.compact
+      : VisualDensity.standard,
+  inputDecorationTheme: const InputDecorationTheme(
+    border: OutlineInputBorder(),
+    isDense: true,
+    filled: true,
+    fillColor: Colors.white,
+    contentPadding: EdgeInsets.symmetric(horizontal: 12, vertical: 11),
+  ),
+  outlinedButtonTheme: OutlinedButtonThemeData(
+    style: OutlinedButton.styleFrom(
+      minimumSize: Size(compactDesktop ? 36 : 44, compactDesktop ? 34 : 44),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      visualDensity: compactDesktop
+          ? VisualDensity.compact
+          : VisualDensity.standard,
+      side: const BorderSide(color: Color(0xffb9c3cf)),
+    ),
+  ),
+  textButtonTheme: TextButtonThemeData(
+    style: TextButton.styleFrom(
+      minimumSize: Size(compactDesktop ? 36 : 44, compactDesktop ? 34 : 44),
+      padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+      visualDensity: compactDesktop
+          ? VisualDensity.compact
+          : VisualDensity.standard,
+    ),
+  ),
+  dataTableTheme: const DataTableThemeData(
+    headingRowHeight: 44,
+    dataRowMinHeight: 42,
+    dataRowMaxHeight: 56,
+    horizontalMargin: 12,
+    columnSpacing: 20,
+  ),
+  cardTheme: CardThemeData(
+    color: Colors.white,
+    elevation: 1,
+    margin: const EdgeInsets.only(bottom: 12),
+    shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(10)),
+  ),
+);
 const adminSections = [
   ('overview', 'نظرة عامة', 'Overview', Icons.speed),
   ('cashier', 'الكاشير', 'Cashier POS', Icons.point_of_sale),
@@ -48,6 +104,27 @@ const adminSections = [
   ),
   ('security', 'الأمان والصلاحيات', 'Security', Icons.shield_outlined),
   ('settings', 'الإعدادات', 'Settings', Icons.settings_outlined),
+];
+const adminNavigationGroups = <(String, String, List<String>)>[
+  ('العمل اليومي', 'Workspace', ['overview']),
+  (
+    'التشغيل والعملاء',
+    'Operations & customers',
+    ['cashier', 'schedules', 'crm'],
+  ),
+  (
+    'الكتالوج والمبيعات',
+    'Catalogue & sales',
+    ['products', 'inventory', 'promotions'],
+  ),
+  ('الموظفون', 'People', ['employees']),
+  ('المالية والتقارير', 'Finance & reports', ['finance', 'reports']),
+  ('التحليلات', 'Intelligence', ['intelligence']),
+  (
+    'المنشأة والإعدادات',
+    'Organization & settings',
+    ['establishment', 'security', 'settings'],
+  ),
 ];
 const adminReportTabs = [
   ('summary', 'ملخص المبيعات', 'Sales Summary'),
@@ -92,6 +169,9 @@ class AdminConsole extends StatefulWidget {
 class _AdminConsoleState extends State<AdminConsole> {
   Map<String, dynamic>? data;
   Map<String, dynamic>? previousPeriodData;
+  Map<String, dynamic>? salesWindow;
+  Map<String, dynamic>? previousSalesWindow;
+  Map<String, dynamic>? paymentAnalytics;
   String? error, branch, employee, service, method;
   String section = 'overview', tab = 'summary';
   bool busy = true,
@@ -99,8 +179,19 @@ class _AdminConsoleState extends State<AdminConsole> {
       filters = false,
       expanded = false,
       comparing = false;
+  String chartGranularity = 'day';
   String? language;
   bool _initialWindowChecked = false;
+  Timer? _reportRefreshTimer;
+  Timer? _salesHintDebounce;
+  RealtimeChannel? _salesHintsChannel;
+  StreamSubscription<AuthState>? _salesAuthSubscription;
+  String? _salesHintsTopic;
+  int _salesHintsEpoch = 0;
+  bool _quietLoadInFlight = false;
+  final ApiRetryBackoff _reportReadBackoff = ApiRetryBackoff();
+  bool _salesRefreshPending = false;
+  int _reportLoadGeneration = 0;
   late DateTime start, end;
   final search = TextEditingController();
   List<Map<String, dynamic>> branchOptions = [], staffOptions = [];
@@ -128,6 +219,28 @@ class _AdminConsoleState extends State<AdminConsole> {
     start = DateTime(now.year, now.month, 1);
     end = DateTime(now.year, now.month, now.day + 1);
     load();
+    try {
+      _salesAuthSubscription = widget.client.auth.onAuthStateChange.listen((
+        event,
+      ) {
+        if (event.session == null) {
+          unawaited(_removeSalesHints());
+        } else {
+          unawaited(_syncOwnerSalesHints());
+        }
+      });
+    } on AuthException {
+      // Mocked report-only clients may not have Auth enabled. They continue
+      // using the normal refresh path without opening a Realtime channel.
+    }
+    _reportRefreshTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted &&
+          (ModalRoute.isCurrentOf(context) ?? true) &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed &&
+          const {'overview', 'reports'}.contains(section)) {
+        unawaited(load(quiet: true));
+      }
+    });
   }
 
   @override
@@ -138,16 +251,30 @@ class _AdminConsoleState extends State<AdminConsole> {
 
   @override
   void dispose() {
+    _reportRefreshTimer?.cancel();
+    _salesHintDebounce?.cancel();
+    _salesAuthSubscription?.cancel();
+    unawaited(_removeSalesHints());
     search.dispose();
     super.dispose();
   }
 
-  Future<void> load() async {
+  Future<void> load({bool quiet = false}) async {
+    if (quiet && (busy || _quietLoadInFlight)) return;
+    if (!_reportReadBackoff.canAttempt(DateTime.now())) return;
+    final generation = ++_reportLoadGeneration;
+    if (quiet) _quietLoadInFlight = true;
+    if (!quiet) _quietLoadInFlight = false;
     setState(() {
-      busy = true;
+      if (!quiet) {
+        busy = true;
+        data = null;
+        previousPeriodData = null;
+        salesWindow = null;
+        previousSalesWindow = null;
+        paymentAnalytics = null;
+      }
       error = null;
-      data = null;
-      previousPeriodData = null;
     });
     try {
       if (!AppConfig.multiBranchEnabled && branch == null) {
@@ -168,7 +295,86 @@ class _AdminConsoleState extends State<AdminConsole> {
           },
         ),
       );
-      if (!mounted) return;
+      _reportReadBackoff.reset();
+      if (!mounted || generation != _reportLoadGeneration) return;
+      if (result['financial'] == true) {
+        try {
+          final mix = Map<String, dynamic>.from(
+            await widget.client.rpc(
+              'get_admin_console_itemized_sales_mix',
+              params: {
+                'p_from_local': '${day(start)}T00:00:00',
+                'p_to_local': '${day(end)}T00:00:00',
+                'p_branch': branch,
+                'p_employee': employee,
+                'p_service': service,
+                'p_method': method,
+                'p_search': search.text.trim(),
+              },
+            ),
+          );
+          result['report'] = {
+            ...Map<String, dynamic>.from(result['report'] ?? const {}),
+            'itemized_sales_mix': mix,
+          };
+        } catch (_) {
+          result['report'] = {
+            ...Map<String, dynamic>.from(result['report'] ?? const {}),
+            'itemized_sales_mix': {'kind': 'unavailable'},
+          };
+        }
+      }
+      if (!mounted || generation != _reportLoadGeneration) return;
+      Map<String, dynamic>? windowResult;
+      Map<String, dynamic>? analyticsResult;
+      if (result['role'] == 'owner' && result['financial'] == true) {
+        try {
+          windowResult = Map<String, dynamic>.from(
+            await widget.client.rpc(
+              'get_branch_owner_report',
+              params: {
+                'p_from': day(start),
+                'p_to': day(end.subtract(const Duration(days: 1))),
+                'p_branch': branch,
+                'p_zone': 'Africa/Cairo',
+              },
+            ),
+          );
+        } catch (_) {
+          // Keep the rest of the admin console usable if the optional owner
+          // series cannot be fetched. The chart will state that it is missing.
+        }
+        if (!mounted || generation != _reportLoadGeneration) return;
+        final isDefaultBranch =
+            branch != null &&
+            List<Map<String, dynamic>>.from(result['branches'] ?? const []).any(
+              (item) =>
+                  item['is_default'] == true &&
+                  '${item['branch_id']}' == branch,
+            );
+        if (isDefaultBranch &&
+            employee == null &&
+            service == null &&
+            method == null &&
+            search.text.trim().isEmpty) {
+          try {
+            analyticsResult = Map<String, dynamic>.from(
+              await widget.client.rpc(
+                'get_ai_payment_analytics',
+                params: {
+                  'p_from': day(start),
+                  'p_to': day(end.subtract(const Duration(days: 1))),
+                },
+              ),
+            );
+          } catch (_) {
+            // Keep card terminal amounts explicitly unknown if reconciliation
+            // data is not available for this branch and window.
+          }
+          if (!mounted || generation != _reportLoadGeneration) return;
+        }
+      }
+      if (!mounted || generation != _reportLoadGeneration) return;
       final accountingDay = DateTime.tryParse('${result['today_cairo']}');
       if (!_initialWindowChecked && accountingDay != null) {
         _initialWindowChecked = true;
@@ -189,6 +395,8 @@ class _AdminConsoleState extends State<AdminConsole> {
       }
       setState(() {
         data = result;
+        salesWindow = windowResult;
+        paymentAnalytics = analyticsResult;
         if (branch == null) {
           branchOptions = List<Map<String, dynamic>>.from(result['branches']);
         }
@@ -200,15 +408,113 @@ class _AdminConsoleState extends State<AdminConsole> {
               .toList();
         }
       });
+      unawaited(_syncOwnerSalesHints());
     } catch (_) {
-      if (mounted) {
+      _reportReadBackoff.recordFailure(DateTime.now());
+      if (mounted && generation == _reportLoadGeneration) {
         setState(() {
           data = null;
           error = 'denied';
         });
       }
     } finally {
-      if (mounted) setState(() => busy = false);
+      if (generation == _reportLoadGeneration) {
+        _quietLoadInFlight = false;
+        if (mounted && !quiet) setState(() => busy = false);
+        if (mounted && _salesRefreshPending) {
+          _salesRefreshPending = false;
+          scheduleMicrotask(() => unawaited(load(quiet: true)));
+        }
+      }
+    }
+  }
+
+  Future<void> _syncOwnerSalesHints() async {
+    final GoTrueClient auth;
+    try {
+      auth = widget.client.auth;
+    } on AuthException {
+      await _removeSalesHints();
+      return;
+    }
+    final session = auth.currentSession;
+    final isAuthorizedOwner =
+        data?['role'] == 'owner' &&
+        session != null &&
+        auth.currentUser?.id == session.user.id;
+    if (!isAuthorizedOwner) {
+      await _removeSalesHints();
+      return;
+    }
+    final topic = 'owner-sales:${branch ?? 'all'}';
+    if (_salesHintsTopic == topic && _salesHintsChannel != null) return;
+    final epoch = ++_salesHintsEpoch;
+    final old = _salesHintsChannel;
+    _salesHintsChannel = null;
+    _salesHintsTopic = null;
+    if (old != null) {
+      try {
+        await widget.client.removeChannel(old);
+      } catch (_) {}
+    }
+    if (!mounted || epoch != _salesHintsEpoch) return;
+    final current = auth.currentSession;
+    if (current == null || current.user.id != session.user.id) return;
+    await widget.client.realtime.setAuth(current.accessToken);
+    if (!mounted || epoch != _salesHintsEpoch) return;
+    final next = widget.client.channel(
+      topic,
+      opts: const RealtimeChannelConfig(private: true),
+    );
+    _salesHintsChannel = next;
+    _salesHintsTopic = topic;
+    next
+        .onBroadcast(
+          event: 'sales_changed',
+          callback: (payload) {
+            if (!mounted ||
+                !identical(_salesHintsChannel, next) ||
+                !isOwnerSalesHint(payload) ||
+                !const {'overview', 'reports'}.contains(section)) {
+              return;
+            }
+            _requestOwnerSalesRefresh();
+          },
+        )
+        .subscribe((status, error) {
+          if (mounted &&
+              identical(_salesHintsChannel, next) &&
+              status == RealtimeSubscribeStatus.subscribed &&
+              const {'overview', 'reports'}.contains(section)) {
+            _requestOwnerSalesRefresh();
+          }
+        });
+  }
+
+  void _requestOwnerSalesRefresh() {
+    if (!mounted || !const {'overview', 'reports'}.contains(section)) return;
+    _salesHintDebounce ??= Timer(const Duration(milliseconds: 250), () {
+      _salesHintDebounce = null;
+      if (!mounted || !const {'overview', 'reports'}.contains(section)) return;
+      if (busy || _quietLoadInFlight) {
+        _salesRefreshPending = true;
+        return;
+      }
+      unawaited(load(quiet: true));
+    });
+  }
+
+  Future<void> _removeSalesHints() async {
+    _salesHintsEpoch++;
+    _salesHintDebounce?.cancel();
+    _salesHintDebounce = null;
+    _salesHintsTopic = null;
+    final old = _salesHintsChannel;
+    _salesHintsChannel = null;
+    if (old != null) {
+      try {
+        await widget.client.removeChannel(old);
+      } catch (_) {}
     }
   }
 
@@ -289,8 +595,27 @@ class _AdminConsoleState extends State<AdminConsole> {
           },
         ),
       );
+      Map<String, dynamic>? priorWindow;
+      if (data?['role'] == 'owner' && data?['financial'] == true) {
+        try {
+          priorWindow = Map<String, dynamic>.from(
+            await widget.client.rpc(
+              'get_branch_owner_report',
+              params: {
+                'p_from': day(previousStart),
+                'p_to': day(start.subtract(const Duration(days: 1))),
+                'p_branch': branch,
+                'p_zone': 'Africa/Cairo',
+              },
+            ),
+          );
+        } catch (_) {}
+      }
       if (mounted && result['financial'] == true) {
-        setState(() => previousPeriodData = result);
+        setState(() {
+          previousPeriodData = result;
+          previousSalesWindow = priorWindow;
+        });
       }
     } catch (_) {
       if (mounted) {
@@ -334,6 +659,7 @@ class _AdminConsoleState extends State<AdminConsole> {
           'search': search.text.trim(),
         },
         'invoices': rows('invoices'),
+        'itemized_sales_mix': report['itemized_sales_mix'],
         'payment_events': rows('payments'),
         'shifts': rows('shifts'),
         'bookings': rows('bookings'),
@@ -447,15 +773,23 @@ class _AdminConsoleState extends State<AdminConsole> {
           color: adminNavy,
           padding: EdgeInsets.symmetric(
             horizontal: box.maxWidth < 600 ? 12 : 24,
-            vertical: 12,
+            vertical: box.maxWidth >= 1000 ? 7 : 12,
           ),
           child: Row(
             textDirection: TextDirection.ltr,
             children: [
               Container(
                 key: const ValueKey('admin-full-original-logo'),
-                width: box.maxWidth < 600 ? 110 : 160,
-                height: box.maxWidth < 600 ? 94 : 136,
+                width: box.maxWidth < 600
+                    ? 110
+                    : box.maxWidth >= 1000
+                    ? 88
+                    : 160,
+                height: box.maxWidth < 600
+                    ? 94
+                    : box.maxWidth >= 1000
+                    ? 68
+                    : 136,
                 padding: const EdgeInsets.all(6),
                 decoration: BoxDecoration(
                   color: Colors.white,
@@ -466,6 +800,27 @@ class _AdminConsoleState extends State<AdminConsole> {
                   approvedBrandAsset,
                   fit: BoxFit.contain,
                   semanticLabel: 'Sabiha Hub original complete logo',
+                  errorBuilder: (context, error, stackTrace) {
+                    debugPrint(
+                      'Approved Sabiha Hub logo could not be decoded: $error',
+                    );
+                    return Image.asset(
+                      'assets/sabiha_brand_original.jpg',
+                      fit: BoxFit.contain,
+                      semanticLabel: 'Sabiha Hub metallic logo fallback',
+                      errorBuilder: (context, fallbackError, fallbackStack) {
+                        debugPrint(
+                          'Sabiha Hub logo fallback failed: $fallbackError',
+                        );
+                        return const Icon(
+                          Icons.directions_car_filled_outlined,
+                          color: adminRoyal,
+                          size: 42,
+                          semanticLabel: 'Sabiha Hub',
+                        );
+                      },
+                    );
+                  },
                 ),
               ),
               SizedBox(width: box.maxWidth < 600 ? 8 : 12),
@@ -485,7 +840,11 @@ class _AdminConsoleState extends State<AdminConsole> {
                         softWrap: false,
                         textDirection: TextDirection.ltr,
                         style: TextStyle(
-                          fontSize: box.maxWidth < 600 ? 20 : 26,
+                          fontSize: box.maxWidth < 600
+                              ? 20
+                              : box.maxWidth >= 1000
+                              ? 22
+                              : 26,
                           fontWeight: FontWeight.w800,
                           color: Colors.white,
                         ),
@@ -593,62 +952,32 @@ class _AdminConsoleState extends State<AdminConsole> {
                   ),
                 );
               }
-              final w = math.max(110.0, b.maxWidth / adminSections.length);
+              if (b.maxWidth >= 1000) return desktopNavigation();
               return SizedBox(
-                height: 108,
+                height: 54,
                 child: Directionality(
                   textDirection: TextDirection.ltr,
                   child: SingleChildScrollView(
                     key: const ValueKey('admin-section-scroll'),
                     scrollDirection: Axis.horizontal,
                     child: Row(
-                      textDirection: TextDirection.ltr,
                       children: [
                         for (final s in adminSections)
-                          SizedBox(
-                            width: w,
-                            height: 108,
-                            child: Material(
-                              color: section == s.$1 ? adminNavy : adminInk,
-                              child: DecoratedBox(
-                                decoration: BoxDecoration(
-                                  border: Border(
-                                    bottom: BorderSide(
-                                      color: section == s.$1
-                                          ? adminAccent
-                                          : Colors.transparent,
-                                      width: 3,
-                                    ),
-                                  ),
-                                ),
-                                child: InkWell(
-                                  key: ValueKey('admin-nav-${s.$1}'),
-                                  onTap: () => setState(() => section = s.$1),
-                                  child: Column(
-                                    mainAxisAlignment: MainAxisAlignment.center,
-                                    children: [
-                                      Icon(
-                                        s.$4,
-                                        size: 32,
-                                        color: section == s.$1
-                                            ? adminAccent
-                                            : adminSilver,
-                                      ),
-                                      const SizedBox(height: 9),
-                                      Text(
-                                        t(s.$2, s.$3),
-                                        textAlign: TextAlign.center,
-                                        style: TextStyle(
-                                          fontSize: 13,
-                                          fontWeight: FontWeight.bold,
-                                          color: section == s.$1
-                                              ? adminAccent
-                                              : Colors.white,
-                                        ),
-                                      ),
-                                    ],
-                                  ),
-                                ),
+                          Padding(
+                            padding: const EdgeInsets.symmetric(
+                              horizontal: 3,
+                              vertical: 5,
+                            ),
+                            child: ChoiceChip(
+                              key: ValueKey('admin-nav-${s.$1}'),
+                              avatar: Icon(s.$4, size: 18),
+                              label: Text(t(s.$2, s.$3)),
+                              selected: section == s.$1,
+                              onSelected: (_) => setState(() => section = s.$1),
+                              selectedColor: adminAccent,
+                              labelStyle: TextStyle(
+                                color: section == s.$1 ? adminNavy : adminInk,
+                                fontWeight: FontWeight.w600,
                               ),
                             ),
                           ),
@@ -726,22 +1055,202 @@ class _AdminConsoleState extends State<AdminConsole> {
       ],
     ),
   );
+  Widget desktopNavigation() {
+    final activeGroup = adminNavigationGroups.firstWhere(
+      (group) => group.$3.contains(section),
+    );
+    return ColoredBox(
+      key: const ValueKey('admin-desktop-top-navigation'),
+      color: adminInk,
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SizedBox(
+            height: 56,
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final group in adminNavigationGroups)
+                      _desktopNavigationButton(
+                        key: 'admin-primary-${group.$3.first}',
+                        icon: adminSections
+                            .firstWhere((item) => item.$1 == group.$3.first)
+                            .$4,
+                        label: language == 'ar' ? group.$1 : group.$2,
+                        selected: group == activeGroup,
+                        onTap: () => setState(() => section = group.$3.first),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+          Container(
+            height: 42,
+            width: double.infinity,
+            decoration: const BoxDecoration(
+              color: Color(0xfff8fafc),
+              border: Border(bottom: BorderSide(color: Color(0xffd8e0e7))),
+            ),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: Row(
+                  children: [
+                    for (final id in activeGroup.$3)
+                      Builder(
+                        builder: (context) {
+                          final item = adminSections.firstWhere(
+                            (section) => section.$1 == id,
+                          );
+                          return _desktopSubNavigationButton(
+                            key: 'admin-nav-$id',
+                            label: t(item.$2, item.$3),
+                            selected: section == id,
+                            onTap: () => setState(() => section = id),
+                          );
+                        },
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _desktopNavigationButton({
+    required String key,
+    required IconData icon,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => InkWell(
+    key: ValueKey(key),
+    onTap: onTap,
+    child: Container(
+      height: 56,
+      padding: const EdgeInsets.symmetric(horizontal: 16),
+      decoration: BoxDecoration(
+        border: Border(
+          bottom: BorderSide(
+            color: selected ? adminAccent : Colors.transparent,
+            width: 3,
+          ),
+        ),
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 18, color: selected ? adminAccent : adminSilver),
+          const SizedBox(width: 7),
+          Text(
+            label,
+            style: TextStyle(
+              color: Colors.white,
+              fontSize: 12,
+              fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
+            ),
+          ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _desktopSubNavigationButton({
+    required String key,
+    required String label,
+    required bool selected,
+    required VoidCallback onTap,
+  }) => TextButton(
+    key: ValueKey(key),
+    onPressed: onTap,
+    style: TextButton.styleFrom(
+      foregroundColor: selected ? adminNavy : const Color(0xff526170),
+      backgroundColor: selected ? const Color(0xfff7efd5) : Colors.transparent,
+      minimumSize: const Size(48, 40),
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 7),
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(3)),
+    ),
+    child: Text(label, style: const TextStyle(fontSize: 12)),
+  );
+
+  Widget breadcrumbs() {
+    final selected = adminSections.firstWhere((s) => s.$1 == section);
+    final group = adminNavigationGroups.firstWhere(
+      (g) => g.$3.contains(section),
+    );
+    return Container(
+      key: const ValueKey('admin-breadcrumbs'),
+      height: 48,
+      padding: const EdgeInsetsDirectional.only(start: 20, end: 16),
+      color: Colors.white,
+      alignment: AlignmentDirectional.centerStart,
+      child: Row(
+        children: [
+          Icon(Icons.home_outlined, size: 18, color: Colors.blueGrey.shade600),
+          const SizedBox(width: 8),
+          Flexible(
+            fit: FlexFit.loose,
+            child: Text(
+              language == 'ar' ? group.$1 : group.$2,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: TextStyle(color: Colors.blueGrey.shade700, fontSize: 12),
+            ),
+          ),
+          const SizedBox(width: 8),
+          Icon(Icons.chevron_right, size: 17, color: Colors.blueGrey.shade400),
+          const SizedBox(width: 6),
+          Icon(selected.$4, size: 18, color: adminRoyal),
+          const SizedBox(width: 7),
+          Expanded(
+            child: Text(
+              t(selected.$2, selected.$3),
+              key: const ValueKey('admin-breadcrumb-current'),
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: const TextStyle(
+                color: adminInk,
+                fontSize: 13,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget band(String title, {Widget? trailing}) => Container(
-    color: adminNavy,
-    padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 14),
+    color: adminRoyal,
+    padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
     child: Wrap(
       alignment: WrapAlignment.spaceBetween,
       crossAxisAlignment: WrapCrossAlignment.center,
       spacing: 24,
       runSpacing: 12,
       children: [
-        Text(title, style: const TextStyle(fontSize: 22, color: Colors.white)),
+        Text(
+          title,
+          style: const TextStyle(
+            fontSize: 17,
+            color: Colors.white,
+            fontWeight: FontWeight.w700,
+          ),
+        ),
         ?trailing,
       ],
     ),
   );
   Widget panel(String title, Widget child) => Container(
-    margin: const EdgeInsets.only(bottom: 20),
+    margin: const EdgeInsets.only(bottom: 10),
     decoration: BoxDecoration(
       color: Colors.white,
       border: Border.all(color: const Color(0xffd7dee3)),
@@ -750,11 +1259,15 @@ class _AdminConsoleState extends State<AdminConsole> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         Container(
-          color: const Color(0xffeef1f5),
-          padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 12),
+          color: const Color(0xffe5eff3),
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
           child: Text(
             title,
-            style: const TextStyle(fontSize: 20, color: adminRoyal),
+            style: const TextStyle(
+              fontSize: 14,
+              color: adminInk,
+              fontWeight: FontWeight.w700,
+            ),
           ),
         ),
         child,
@@ -762,12 +1275,82 @@ class _AdminConsoleState extends State<AdminConsole> {
     ),
   );
   Widget notice(String ar, String en) => Padding(
-    padding: const EdgeInsets.all(16),
+    padding: const EdgeInsets.all(10),
     child: Text(
       t(ar, en),
       style: const TextStyle(color: Colors.blueGrey, height: 1.5),
     ),
   );
+
+  Widget _sectionActions() {
+    final actions = widget.actions
+        .where((action) => action.section == section)
+        .toList();
+    if (actions.isEmpty) return const SizedBox.shrink();
+    return Padding(
+      padding: const EdgeInsetsDirectional.only(bottom: 10),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t('أقسام فرعية', 'Subsections'),
+            style: const TextStyle(
+              color: adminRoyal,
+              fontSize: 12,
+              fontWeight: FontWeight.w700,
+            ),
+          ),
+          const SizedBox(height: 4),
+          SizedBox(
+            height: 44,
+            child: ListView.separated(
+              key: ValueKey('admin-subtabs-$section'),
+              scrollDirection: Axis.horizontal,
+              itemCount: actions.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 4),
+              itemBuilder: (context, index) {
+                final action = actions[index];
+                return InkWell(
+                  key: ValueKey('admin-subtab-$section-$index'),
+                  onTap: action.onTap,
+                  borderRadius: BorderRadius.circular(8),
+                  child: Container(
+                    constraints: const BoxConstraints(minHeight: 44),
+                    padding: const EdgeInsets.symmetric(horizontal: 12),
+                    decoration: BoxDecoration(
+                      border: Border(
+                        bottom: BorderSide(
+                          color: adminSilver.withValues(alpha: .8),
+                        ),
+                      ),
+                    ),
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(action.icon, size: 17, color: adminRoyal),
+                        const SizedBox(width: 6),
+                        Text(
+                          t(action.ar, action.en),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: const TextStyle(
+                            color: adminInk,
+                            fontSize: 13,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
   Widget period() => Wrap(
     spacing: 10,
     runSpacing: 8,
@@ -937,19 +1520,23 @@ class _AdminConsoleState extends State<AdminConsole> {
     ],
   );
   Widget metric(String label, String value) => Padding(
-    padding: const EdgeInsets.all(18),
+    padding: const EdgeInsets.all(10),
     child: Column(
       children: [
         Text(
           label,
           textAlign: TextAlign.center,
-          style: const TextStyle(color: Colors.blueGrey),
+          style: const TextStyle(color: Colors.blueGrey, fontSize: 11),
         ),
-        const SizedBox(height: 12),
+        const SizedBox(height: 6),
         Text(
           value,
           textAlign: TextAlign.center,
-          style: const TextStyle(fontSize: 27, color: adminInk),
+          style: const TextStyle(
+            fontSize: 19,
+            color: adminInk,
+            fontWeight: FontWeight.w600,
+          ),
         ),
       ],
     ),
@@ -958,6 +1545,95 @@ class _AdminConsoleState extends State<AdminConsole> {
       rows('payments')
           .where((p) => p['method'] == method && p['event_type'] == event)
           .fold<num>(0, (s, p) => s + (p['amount'] as num));
+
+  Widget _salesMetricStrip() => Container(
+    key: const ValueKey('sales-summary-metric-strip'),
+    margin: const EdgeInsets.only(top: 8),
+    padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 4),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      border: Border.all(color: const Color(0xffd5dde4)),
+    ),
+    child: Wrap(
+      alignment: WrapAlignment.spaceAround,
+      children: [
+        metric(
+          t('إجمالي المبيعات', 'Gross sales'),
+          money(report['billed_before_discount']),
+        ),
+        metric(
+          t('صافي المبيعات', 'Net sales'),
+          money(report['net_sales_ex_tax']),
+        ),
+        metric(
+          t('صافي التحصيل النقدي', 'Net cash collected'),
+          money(paymentTotal('cash') - paymentTotal('cash', event: 'refund')),
+        ),
+        metric(
+          t('تحصيل البطاقات المؤكد', 'Verified card terminal'),
+          money(
+            (paymentAnalytics?['summary'] as Map?)?['terminal_collections'],
+          ),
+        ),
+        metric(
+          t('إلكتروني غير مصنف', 'Unclassified electronic'),
+          money(
+            paymentTotal('electronic') -
+                paymentTotal('electronic', event: 'refund'),
+          ),
+        ),
+        metric(
+          t('الخصومات الإجمالية', 'Total discounts'),
+          money(report['discounts']),
+        ),
+        metric(
+          t('خصم الولاء', 'Loyalty discount'),
+          money(report['loyalty_discount_payable']),
+        ),
+        metric(t('الضرائب المسجلة', 'Recorded tax'), money(report['taxes'])),
+      ],
+    ),
+  );
+
+  Widget ownerSalesChart({bool compact = false}) {
+    final supportedFilters =
+        employee == null &&
+        service == null &&
+        method == null &&
+        search.text.trim().isEmpty;
+    return AdminTrendChart(
+      key: ValueKey(
+        'owner-sales-chart-$compact-${day(start)}-${day(end)}-${branch ?? 'all'}-${employee ?? ''}-${service ?? ''}-${method ?? ''}-${search.text.trim()}',
+      ),
+      payments: const [],
+      arabic: language == 'ar',
+      compact: compact,
+      dailySales: salesWindow == null
+          ? null
+          : List<Map<String, dynamic>>.from(salesWindow?['daily'] ?? []),
+      hourlySales: List<Map<String, dynamic>>.from(report['hourly'] ?? []),
+      previousDailySales: previousSalesWindow == null
+          ? null
+          : List<Map<String, dynamic>>.from(
+              previousSalesWindow?['daily'] ?? [],
+            ),
+      previousHourlySales: List<Map<String, dynamic>>.from(
+        previousPeriodData?['report']?['hourly'] ?? [],
+      ),
+      salesDataAvailable: salesWindow != null && supportedFilters,
+      fromDate: day(start),
+      toDateExclusive: day(end),
+      previousFromDate: previousSalesWindow?['from']?.toString(),
+      previousToDateExclusive: previousSalesWindow?['to'] == null
+          ? null
+          : day(
+              DateTime.parse('${previousSalesWindow!['to']}')
+                  .add(const Duration(days: 1)),
+            ),
+      onCompareRequested: comparePreviousPeriod,
+    );
+  }
+
   Widget overview() {
     final cash = report['cash_activity'] as Map? ?? {};
     final shortcuts = widget.actions
@@ -974,22 +1650,48 @@ class _AdminConsoleState extends State<AdminConsole> {
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
         if (shortcuts.isNotEmpty)
-          panel(
-            t('وصول سريع للمالك', 'Owner quick access'),
-            Wrap(
-              spacing: 10,
-              runSpacing: 10,
+          Container(
+            key: const ValueKey('owner-quick-access-strip'),
+            margin: const EdgeInsets.only(bottom: 8),
+            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 5),
+            decoration: BoxDecoration(
+              color: Colors.white,
+              border: Border.all(color: const Color(0xffd5dde4)),
+              borderRadius: BorderRadius.circular(6),
+            ),
+            child: Wrap(
+              spacing: 4,
+              runSpacing: 4,
+              crossAxisAlignment: WrapCrossAlignment.center,
               children: [
+                Padding(
+                  padding: const EdgeInsetsDirectional.only(end: 6),
+                  child: Text(
+                    t('وصول سريع', 'Quick access'),
+                    style: const TextStyle(
+                      color: adminRoyal,
+                      fontSize: 11,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
                 for (final action in shortcuts)
-                  FilledButton.icon(
+                  OutlinedButton.icon(
                     key: ValueKey('owner-quick-${action.en}'),
                     onPressed: action.onTap,
-                    icon: Icon(action.icon),
-                    label: Text(t(action.ar, action.en)),
-                    style: FilledButton.styleFrom(
-                      backgroundColor: adminNavy,
-                      foregroundColor: Colors.white,
-                      minimumSize: const Size(180, 52),
+                    icon: Icon(action.icon, size: 14),
+                    label: Text(
+                      t(action.ar, action.en),
+                      style: const TextStyle(fontSize: 11),
+                    ),
+                    style: OutlinedButton.styleFrom(
+                      foregroundColor: adminNavy,
+                      minimumSize: const Size(0, 32),
+                      padding: const EdgeInsets.symmetric(horizontal: 8),
+                      visualDensity: VisualDensity.compact,
+                      shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(4),
+                      ),
                     ),
                   ),
               ],
@@ -1017,17 +1719,14 @@ class _AdminConsoleState extends State<AdminConsole> {
         else ...[
           Container(
             color: Colors.white,
-            padding: const EdgeInsets.all(22),
+            padding: const EdgeInsets.all(10),
             child: LayoutBuilder(
               builder: (c, b) {
                 final total = metric(
                   t('إجمالي المدفوعات', 'Total Payments'),
                   money(cash['collections']),
                 );
-                final chart = AdminTrendChart(
-                  payments: rows('payments'),
-                  arabic: language == 'ar',
-                );
+                final chart = ownerSalesChart(compact: true);
                 return b.maxWidth > 800
                     ? Row(
                         textDirection: TextDirection.ltr,
@@ -1040,32 +1739,8 @@ class _AdminConsoleState extends State<AdminConsole> {
               },
             ),
           ),
-          Container(
-            color: Colors.white,
-            child: Wrap(
-              alignment: WrapAlignment.spaceAround,
-              children: [
-                metric(t('النقدي', 'Cash'), money(paymentTotal('cash'))),
-                metric(
-                  t('إلكتروني غير مفصل', 'Electronic, unclassified'),
-                  money(paymentTotal('electronic')),
-                ),
-                metric(
-                  t('إجمالي الخصومات', 'Total Discounts'),
-                  money(report['discounts']),
-                ),
-                metric(
-                  t('الضرائب المسجلة', 'Recorded Sales Tax'),
-                  money(report['taxes']),
-                ),
-                metric(
-                  t('صافي المبيعات', 'Net Sales'),
-                  money(report['net_sales_ex_tax']),
-                ),
-              ],
-            ),
-          ),
-          const SizedBox(height: 20),
+          _salesMetricStrip(),
+          const SizedBox(height: 8),
           panel(
             t('مؤشرات العملاء والمعاملات', 'Customer & Transaction Insights'),
             Wrap(
@@ -1247,7 +1922,26 @@ class _AdminConsoleState extends State<AdminConsole> {
                   t('قبل الخصم', 'Before discount'),
                   money(report['billed_before_discount']),
                 ),
-                kv(t('الخصومات', 'Discounts'), money(report['discounts'])),
+                kv(
+                  t('الخصومات الإجمالية', 'Total discounts'),
+                  money(report['discounts']),
+                ),
+                kv(
+                  t('الخصم اليدوي', 'Manual discounts'),
+                  money(report['manual_discounts']),
+                ),
+                kv(
+                  t('خصم النقاط المستبدلة', 'Redeemed-points discount'),
+                  money(report['loyalty_discount_payable']),
+                ),
+                kv(
+                  t('قيمة خصم الولاء قبل الضريبة', 'Gross loyalty discount'),
+                  money(report['loyalty_discount_gross']),
+                ),
+                kv(
+                  t('النقاط المستبدلة', 'Points redeemed'),
+                  '${report['loyalty_points_redeemed'] ?? 0}',
+                ),
                 if (report['contains_reviewed_cashier'] == true) ...[
                   kv(
                     t('أثر الخصم على الضريبة', 'Discount tax effect'),
@@ -1353,6 +2047,19 @@ class _AdminConsoleState extends State<AdminConsole> {
                   t('استردادات مسجلة', 'Recorded refunds'),
                   money((report['cash_activity'] as Map?)?['refunds']),
                 ),
+                kv(
+                  t('تحصيل نقدي على دفعات', 'Cash installments'),
+                  money(report['installment_cash_collected']),
+                ),
+                kv(
+                  t('تحصيل بطاقة على دفعات', 'Card installments'),
+                  money(report['installment_card_collected']),
+                ),
+                kv(
+                  t('المتبقي على فواتير الدفعات', 'Open installment balances'),
+                  money(report['installment_outstanding']),
+                ),
+                installmentTable(),
               ],
               highlight: true,
             ),
@@ -1422,7 +2129,11 @@ class _AdminConsoleState extends State<AdminConsole> {
         detailRow('تفصيل الخصومات', 'Counted Discounts', '', [
           table(
             rows('invoices')
-                .where((i) => (i['discount'] as num) > 0)
+                .where(
+                  (i) =>
+                      ((i['discount'] as num?) ?? 0) > 0 ||
+                      ((i['loyalty_points_redeemed'] as num?) ?? 0) > 0,
+                )
                 .map(
                   (i) => {
                     ...i,
@@ -1436,13 +2147,27 @@ class _AdminConsoleState extends State<AdminConsole> {
             [
               ('invoice_id', 'الفاتورة', 'Invoice'),
               ('discount_type', 'نوع الخصم', 'Discount type'),
-              ('discount', 'EGP', 'EGP'),
+              ('manual_discount', 'الخصم اليدوي', 'Manual discount'),
+              ('loyalty_points_redeemed', 'النقاط', 'Points'),
+              ('loyalty_discount_payable', 'خصم الولاء EGP', 'Loyalty EGP'),
             ],
           ),
         ]),
         detailRow('تسويات الكاشير', 'Cashier Settlements', '', [
           table(rows('shifts'), [
             ('status', 'الحالة', 'Status'),
+            ('cash_tendered_total', 'نقد مستلم مسجل', 'Cash received recorded'),
+            (
+              'cash_collected_tender_total',
+              'صافي النقد المفصل',
+              'Net cash reconciled',
+            ),
+            ('change_given_total', 'باقي مسجل', 'Change recorded'),
+            (
+              'cash_tender_missing_records',
+              'إيصالات بلا تفاصيل نقد',
+              'Cash details missing',
+            ),
             ('expected_cash', 'المتوقع', 'Expected'),
             ('actual_cash', 'الفعلي', 'Actual'),
             ('difference', 'الفرق', 'Difference'),
@@ -1471,8 +2196,660 @@ class _AdminConsoleState extends State<AdminConsole> {
       ('method', 'الوسيلة', 'Method'),
       ('event_type', 'الحركة', 'Event'),
       ('amount', 'EGP', 'EGP'),
+      ('cash_tendered', 'المستلم نقدًا', 'Cash received'),
+      ('change_given', 'الباقي', 'Change'),
     ],
   );
+
+  Widget installmentTable() => table(
+    List<Map<String, dynamic>>.from(
+      data?['installment_collections'] ?? const [],
+    ),
+    [
+      ('invoice_number', 'الإيصال', 'Receipt'),
+      ('method', 'الوسيلة', 'Method'),
+      ('amount', 'الدفعة', 'Payment'),
+      ('cash_tendered', 'النقد المستلم', 'Cash tendered'),
+      ('change_given', 'الباقي', 'Change'),
+    ],
+  );
+
+  Widget _summaryReportTabs() => Container(
+    width: double.infinity,
+    color: Colors.white,
+    child: SingleChildScrollView(
+      scrollDirection: Axis.horizontal,
+      child: Row(
+        children: [
+          for (final item in adminReportTabs)
+            TextButton.icon(
+              key: ValueKey('report-${item.$1}'),
+              onPressed: () => setState(() => tab = item.$1),
+              style: TextButton.styleFrom(
+                foregroundColor: tab == item.$1 ? adminNavy : adminInk,
+                backgroundColor: tab == item.$1
+                    ? adminAccent
+                    : Colors.transparent,
+                minimumSize: const Size(44, 40),
+                padding: const EdgeInsets.symmetric(horizontal: 11),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(3),
+                ),
+              ),
+              icon: const Icon(Icons.description_outlined, size: 15),
+              label: Text(
+                t(item.$2, item.$3),
+                style: const TextStyle(fontSize: 12),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
+
+  Widget _summaryToolbar(double width) {
+    final minHeight = width >= 1000 ? 34.0 : 44.0;
+    final buttonStyle = OutlinedButton.styleFrom(
+      minimumSize: Size(40, minHeight),
+      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+      visualDensity: width >= 1000
+          ? VisualDensity.compact
+          : VisualDensity.standard,
+    );
+    return Container(
+      color: Colors.white,
+      padding: EdgeInsets.symmetric(
+        horizontal: width >= 1000 ? 12 : 8,
+        vertical: 8,
+      ),
+      child: Wrap(
+        spacing: 6,
+        runSpacing: 6,
+        crossAxisAlignment: WrapCrossAlignment.center,
+        children: [
+          PopupMenuButton<String>(
+            key: const ValueKey('report-period-menu'),
+            tooltip: t('اختيار الفترة', 'Select date range'),
+            onSelected: (value) {
+              switch (value) {
+                case 'today':
+                  preset(0);
+                case 'yesterday':
+                  preset(-1);
+                case 'week':
+                  presetPeriod('week');
+                case 'month':
+                  presetPeriod('month');
+                case 'year':
+                  presetPeriod('year');
+                case 'custom':
+                  dates();
+              }
+            },
+            itemBuilder: (context) => [
+              PopupMenuItem(
+                key: const ValueKey('period-today'),
+                value: 'today',
+                child: Text(t('اليوم', 'Today')),
+              ),
+              PopupMenuItem(
+                key: const ValueKey('period-yesterday'),
+                value: 'yesterday',
+                child: Text(t('أمس', 'Yesterday')),
+              ),
+              PopupMenuItem(
+                key: const ValueKey('period-this-week'),
+                value: 'week',
+                child: Text(t('هذا الأسبوع', 'This week')),
+              ),
+              PopupMenuItem(
+                key: const ValueKey('period-this-month'),
+                value: 'month',
+                child: Text(t('هذا الشهر', 'This month')),
+              ),
+              PopupMenuItem(
+                key: const ValueKey('period-this-year'),
+                value: 'year',
+                child: Text(t('هذه السنة', 'This year')),
+              ),
+              PopupMenuItem(
+                key: const ValueKey('period-custom'),
+                value: 'custom',
+                child: Text(t('فترة مخصصة', 'Custom range')),
+              ),
+            ],
+            child: Container(
+              constraints: BoxConstraints(minHeight: minHeight),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              decoration: BoxDecoration(
+                border: Border.all(color: const Color(0xffb9c3cf)),
+                borderRadius: BorderRadius.circular(4),
+              ),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  const Icon(Icons.date_range_outlined, size: 16),
+                  const SizedBox(width: 7),
+                  Text(
+                    currentPeriodLabel(),
+                    style: const TextStyle(fontSize: 12),
+                  ),
+                  const SizedBox(width: 5),
+                  const Icon(Icons.arrow_drop_down, size: 18),
+                ],
+              ),
+            ),
+          ),
+          OutlinedButton.icon(
+            style: buttonStyle,
+            onPressed: () => setState(() => filters = !filters),
+            icon: const Icon(Icons.tune, size: 16),
+            label: Text(t('الفلاتر', 'Filters')),
+          ),
+          if (data?['financial'] == true) ...[
+            OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: exporting ? null : () => export('pdf'),
+              icon: const Icon(Icons.picture_as_pdf_outlined, size: 16),
+              label: const Text('PDF'),
+            ),
+            OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: exporting ? null : () => export('xlsx'),
+              icon: const Icon(Icons.table_view_outlined, size: 16),
+              label: const Text('Excel'),
+            ),
+            OutlinedButton.icon(
+              style: buttonStyle,
+              onPressed: exporting ? null : () => export('print'),
+              icon: const Icon(Icons.print_outlined, size: 16),
+              label: Text(t('طباعة', 'Print')),
+            ),
+            TextButton(
+              style: TextButton.styleFrom(minimumSize: Size(40, minHeight)),
+              onPressed: () => setState(() => expanded = !expanded),
+              child: Text(
+                expanded
+                    ? t('طي التفاصيل', 'Collapse details')
+                    : t('توسيع التفاصيل', 'Expand details'),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+
+  Widget _summaryFilterFields() => Container(
+    color: const Color(0xfff8fafc),
+    padding: const EdgeInsets.all(10),
+    child: Wrap(
+      spacing: 8,
+      runSpacing: 8,
+      children: [
+        choice(
+          t('الموظف', 'Employee'),
+          employee,
+          [
+            for (final item in staffOptions)
+              ('${item['user_id']}', '${item['full_name']}'),
+          ],
+          (value) {
+            setState(() => employee = value);
+            load();
+          },
+        ),
+        choice(
+          t('الخدمة', 'Service'),
+          service,
+          [for (final item in serviceOptions) (item, item)],
+          (value) {
+            setState(() => service = value);
+            load();
+          },
+        ),
+        choice(
+          t('وسيلة الدفع', 'Payment method'),
+          method,
+          [
+            ('cash', t('نقدي', 'Cash')),
+            ('electronic', t('إلكتروني غير مفصل', 'Electronic, unclassified')),
+          ],
+          (value) {
+            setState(() => method = value);
+            load();
+          },
+        ),
+        SizedBox(
+          width: 270,
+          child: TextField(
+            controller: search,
+            onSubmitted: (_) => load(),
+            decoration: InputDecoration(
+              labelText: t('رقم الفاتورة أو الخدمة', 'Invoice or service'),
+              suffixIcon: IconButton(
+                onPressed: load,
+                icon: const Icon(Icons.search, size: 18),
+              ),
+            ),
+          ),
+        ),
+      ],
+    ),
+  );
+
+  Widget _summaryPanel(String title, List<Widget> children, {Key? key}) =>
+      Container(
+        key: key,
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: const Color(0xffd5dde4)),
+        ),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Container(
+              color: const Color(0xffe5eff3),
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 9),
+              child: Text(
+                title,
+                style: const TextStyle(
+                  color: adminInk,
+                  fontSize: 14,
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+            ),
+            ...children,
+          ],
+        ),
+      );
+
+  Widget _summaryLine(String label, String value, {bool emphasis = false}) =>
+      Container(
+        constraints: const BoxConstraints(minHeight: 34),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+        decoration: BoxDecoration(
+          color: emphasis ? const Color(0xffedf1f4) : Colors.white,
+          border: const Border(bottom: BorderSide(color: Color(0xffedf0f2))),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                label,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: emphasis ? FontWeight.w700 : FontWeight.w400,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Flexible(
+              child: Text(
+                value,
+                textAlign: TextAlign.end,
+                style: TextStyle(
+                  fontSize: 12,
+                  fontWeight: emphasis ? FontWeight.w700 : FontWeight.w500,
+                  color: emphasis ? adminNavy : adminInk,
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+
+  Widget _summaryDetail(
+    String ar,
+    String en,
+    String value,
+    List<Widget> details, {
+    bool emphasis = false,
+  }) => ExpansionTile(
+    key: ValueKey('sales-detail-$en-$expanded'),
+    dense: true,
+    initiallyExpanded: expanded,
+    tilePadding: const EdgeInsets.symmetric(horizontal: 12),
+    childrenPadding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
+    minTileHeight: 35,
+    backgroundColor: emphasis ? const Color(0xffedf1f4) : Colors.white,
+    collapsedBackgroundColor: emphasis ? const Color(0xffedf1f4) : Colors.white,
+    title: Text(
+      t(ar, en),
+      style: TextStyle(
+        fontSize: 12,
+        fontWeight: emphasis ? FontWeight.w700 : FontWeight.w400,
+      ),
+    ),
+    trailing: SizedBox(
+      width: 150,
+      child: Text(
+        value,
+        textAlign: TextAlign.end,
+        style: TextStyle(
+          fontSize: 12,
+          fontWeight: emphasis ? FontWeight.w700 : FontWeight.w500,
+        ),
+      ),
+    ),
+    children: details,
+  );
+
+  Widget _summaryChart() => Column(
+    children: [
+      Container(
+        key: const ValueKey('sales-summary-chart'),
+        padding: const EdgeInsets.fromLTRB(12, 8, 12, 6),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          border: Border.all(color: const Color(0xffd5dde4)),
+        ),
+        child: ownerSalesChart(compact: true),
+      ),
+      _salesMetricStrip(),
+    ],
+  );
+
+  String _countOrMissing(dynamic value) =>
+      value is num ? '${value.round()}' : t('غير مسجل', 'Not recorded');
+
+  String currentPeriodLabel() => '${day(start)} — ${day(end)}';
+
+  Widget salesSummaryPage() => LayoutBuilder(
+    builder: (context, constraints) {
+      final wide = constraints.maxWidth >= 950;
+      final currentPeriod = '${day(start)}  —  ${day(end)}';
+      final summaryPanel = _summaryPanel(
+        t('تقرير ملخص المبيعات', 'Sales Summary Report'),
+        [
+          _summaryDetail(
+            'صافي المبيعات',
+            'Net Sales',
+            money(report['net_sales_ex_tax']),
+            [
+              _summaryLine(
+                t('المبيعات قبل الخصم', 'Sales before discount'),
+                money(report['billed_before_discount']),
+              ),
+              _summaryLine(
+                t('الخصومات الإجمالية', 'Total discounts'),
+                money(report['discounts']),
+              ),
+              _summaryLine(
+                t('الخصم اليدوي', 'Manual discounts'),
+                money(report['manual_discounts']),
+              ),
+              _summaryLine(
+                t('خصم النقاط المستبدلة', 'Redeemed-points discount'),
+                money(report['loyalty_discount_payable']),
+              ),
+              _summaryLine(
+                t('قيمة خصم الولاء قبل الضريبة', 'Gross loyalty discount'),
+                money(report['loyalty_discount_gross']),
+              ),
+              _summaryLine(
+                t('النقاط المستبدلة', 'Points redeemed'),
+                '${report['loyalty_points_redeemed'] ?? 0}',
+              ),
+              if (report['contains_reviewed_cashier'] == true) ...[
+                _summaryLine(
+                  t('أثر الخصم على الضريبة', 'Discount tax effect'),
+                  money(report['discount_tax_effect_recorded']),
+                ),
+                _summaryLine(
+                  t('تسويات الخدمات غير المدفوعة', 'Unpaid service credits'),
+                  money(report['unpaid_service_credits']),
+                ),
+                _summaryLine(
+                  t('الضريبة ضمن التسويات', 'Tax included in credits'),
+                  money(report['unpaid_credit_tax']),
+                ),
+                if (report['commissions'] is num)
+                  _summaryLine(
+                    t('عمولات الخدمات المكتملة', 'Earned service commissions'),
+                    money(report['commissions']),
+                  ),
+                if (report['cashier_commissions_earned_in_period'] is num)
+                  _summaryLine(
+                    t(
+                      'عمولات حسب وقت الإكمال خلال الفترة',
+                      'Commissions earned by completion time in period',
+                    ),
+                    money(report['cashier_commissions_earned_in_period']),
+                  ),
+              ],
+              if (report['cashier_refunds_on_active_invoices'] != null)
+                _summaryLine(
+                  t('استردادات الفواتير النشطة', 'Active invoice refunds'),
+                  money(report['cashier_refunds_on_active_invoices']),
+                ),
+              _summaryLine(
+                t('قيمة الفواتير النشطة', 'Net active invoice value'),
+                money(report['net_billed']),
+              ),
+            ],
+          ),
+          _summaryDetail(
+            'إجمالي الضرائب والرسوم',
+            'Total Tax and Surcharges',
+            report['taxes'] == null || report['fees'] == null
+                ? money(null)
+                : money((report['taxes'] as num) + (report['fees'] as num)),
+            [
+              _summaryLine(t('الضريبة', 'Tax'), money(report['taxes'])),
+              _summaryLine(t('الرسوم', 'Fees'), money(report['fees'])),
+            ],
+          ),
+          _summaryDetail(
+            'إجمالي المدفوعات المسجلة',
+            'Recorded Payments',
+            money((report['cash_activity'] as Map?)?['collections']),
+            [
+              _summaryLine(
+                t('استردادات مسجلة', 'Recorded refunds'),
+                money((report['cash_activity'] as Map?)?['refunds']),
+              ),
+              paymentTable(null),
+            ],
+            emphasis: true,
+          ),
+          _summaryLine(
+            t('النقدي المحصل', 'Cash collected'),
+            money(paymentTotal('cash')),
+          ),
+          _summaryLine(
+            t('نقدي في دفعات جزئية', 'Cash installment collections'),
+            money(report['installment_cash_collected']),
+          ),
+          _summaryLine(
+            t('بطاقة في دفعات جزئية', 'Card installment collections'),
+            money(report['installment_card_collected']),
+          ),
+          _summaryLine(
+            t('أرصدة فواتير غير مسواة', 'Outstanding installment balances'),
+            money(report['installment_outstanding']),
+          ),
+          _summaryLine(
+            t('مدفوعات إلكترونية غير مصنفة', 'Unclassified electronic'),
+            money(paymentTotal('electronic')),
+          ),
+          _summaryDetail('الالتزامات', 'Liabilities', money(null), [
+            notice(
+              'دفتر الالتزامات غير مكتمل؛ لا يُفترض أن القيمة صفر.',
+              'The liabilities ledger is incomplete; zero is not assumed.',
+            ),
+          ]),
+          _summaryDetail(
+            'صافي المبلغ المطلوب تسويته',
+            'Net to Account For',
+            money(null),
+            [
+              notice(
+                'يحتاج إلى دفتر التزامات وتسويات مكتمل.',
+                'Requires complete liabilities and settlement records.',
+              ),
+            ],
+            emphasis: true,
+          ),
+        ],
+        key: const ValueKey('sales-summary-report-panel'),
+      );
+      final analytics = _summaryPanel(t('التحليلات', 'Analytics'), [
+        _summaryLine(
+          t('عدد حركات الدفع', 'Total Transactions'),
+          _countOrMissing(
+            (report['cash_activity'] as Map?)?['transaction_count'],
+          ),
+        ),
+        _summaryLine(
+          t('عدد الفواتير', 'Total Invoices'),
+          _countOrMissing(report['invoice_count']),
+        ),
+        _summaryLine(
+          t('متوسط الفاتورة', 'Average Check'),
+          money(report['average_invoice']),
+        ),
+        _summaryLine(
+          t('عدد العملاء', 'Total Customers'),
+          report['customer_count'] == null
+              ? t('غير مسجل', 'Not recorded')
+              : '${report['customer_count']}',
+        ),
+        _summaryDetail(
+          'المبيعات حسب الخدمة والمنتج',
+          'Sales by Product and Service',
+          '',
+          [
+            itemizedSalesMixPanel(),
+            table(
+              List<Map<String, dynamic>>.from(report['product_mix'] ?? []),
+              [
+                ('service_name', 'الخدمة / المنتج', 'Service / product'),
+                ('invoices', 'العدد', 'Count'),
+                ('total', 'EGP', 'EGP'),
+              ],
+            ),
+          ],
+        ),
+        _summaryDetail(
+          'المدفوعات حسب الوسيلة والحالة',
+          'Payments by Method and Status',
+          '',
+          [paymentTable(null)],
+        ),
+        _summaryDetail('تفصيل الخصومات', 'Discount Details', '', [
+          table(
+            rows('invoices')
+                .where(
+                  (invoice) =>
+                      ((invoice['discount'] as num?) ?? 0) > 0 ||
+                      ((invoice['loyalty_points_redeemed'] as num?) ?? 0) > 0,
+                )
+                .map(
+                  (invoice) => {
+                    ...invoice,
+                    'discount_type': t(
+                      'خصم مسجل؛ النوع غير محفوظ',
+                      'Recorded discount; type not stored',
+                    ),
+                  },
+                )
+                .toList(),
+            [
+              ('invoice_id', 'الفاتورة', 'Invoice'),
+              ('discount_type', 'نوع الخصم', 'Discount type'),
+              ('manual_discount', 'الخصم اليدوي', 'Manual discount'),
+              ('loyalty_points_redeemed', 'النقاط', 'Points'),
+              ('loyalty_discount_payable', 'خصم الولاء EGP', 'Loyalty EGP'),
+            ],
+          ),
+        ]),
+        _summaryDetail('تسويات الكاشير', 'Cashier Settlements', '', [
+          table(rows('shifts'), [
+            ('status', 'الحالة', 'Status'),
+            ('cash_tendered_total', 'نقد مستلم مسجل', 'Cash received recorded'),
+            (
+              'cash_collected_tender_total',
+              'صافي النقد المفصل',
+              'Net cash reconciled',
+            ),
+            ('change_given_total', 'باقي مسجل', 'Change recorded'),
+            (
+              'cash_tender_missing_records',
+              'إيصالات بلا تفاصيل نقد',
+              'Cash details missing',
+            ),
+            ('expected_cash', 'المتوقع', 'Expected'),
+            ('actual_cash', 'الفعلي', 'Actual'),
+            ('difference', 'الفرق', 'Difference'),
+          ]),
+        ]),
+      ], key: const ValueKey('sales-summary-analytics-panel'));
+
+      return Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          _summaryReportTabs(),
+          Container(
+            color: adminRoyal,
+            padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+            child: Wrap(
+              alignment: WrapAlignment.spaceBetween,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 12,
+              runSpacing: 4,
+              children: [
+                Text(
+                  t('ملخص المبيعات', 'Sales Summary'),
+                  key: const ValueKey('sales-summary-title'),
+                  style: const TextStyle(
+                    color: Colors.white,
+                    fontSize: 17,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                Text(
+                  currentPeriod,
+                  style: const TextStyle(color: Colors.white, fontSize: 12),
+                ),
+              ],
+            ),
+          ),
+          _summaryToolbar(constraints.maxWidth),
+          if (filters) _summaryFilterFields(),
+          if (report['filter_notice_required'] == true)
+            notice(
+              'يعرض الفلتر الفواتير التي شارك فيها الموظف أو تضمنت الخدمة؛ الإجماليات ليست مبيعات بند واحد أو كشف راتب.',
+              'Filters show invoices involving the employee or service; totals are not single-line sales or a payslip.',
+            ),
+          const SizedBox(height: 8),
+          _summaryChart(),
+          const SizedBox(height: 10),
+          if (wide)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              textDirection: TextDirection.ltr,
+              children: [
+                Expanded(flex: 6, child: summaryPanel),
+                const SizedBox(width: 10),
+                Expanded(flex: 4, child: analytics),
+              ],
+            )
+          else ...[
+            summaryPanel,
+            const SizedBox(height: 10),
+            analytics,
+          ],
+          if (data?['role'] == 'owner' && data?['financial'] == true) ...[
+            const SizedBox(height: 10),
+            periodComparison(),
+          ],
+        ],
+      );
+    },
+  );
+
   Widget table(
     List<Map<String, dynamic>> list,
     List<(String, String, String)> columns,
@@ -1483,74 +2860,130 @@ class _AdminConsoleState extends State<AdminConsole> {
         'No matching records in the authorized scope.',
       );
     }
-    return SingleChildScrollView(
-      scrollDirection: Axis.horizontal,
-      child: DataTable(
-        headingRowColor: WidgetStateProperty.all(const Color(0xfff1f5f7)),
-        columnSpacing: 24,
-        columns: [
-          for (final c in columns)
-            DataColumn(
-              label: Text(
-                t(c.$2, c.$3),
-                style: const TextStyle(fontWeight: FontWeight.bold),
-              ),
-            ),
-        ],
-        rows: [
-          for (final r in list)
-            DataRow(
-              cells: [
-                for (final c in columns)
-                  DataCell(
-                    ConstrainedBox(
-                      constraints: const BoxConstraints(maxWidth: 280),
-                      child: SelectableText(
-                        (c.$1 == 'invoice_id'
-                                    ? r['invoice_number'] ?? r[c.$1]
-                                    : r[c.$1])
-                                ?.toString() ??
-                            '—',
-                        maxLines: 3,
-                      ),
-                    ),
+    return AdminRecordsTable(
+      records: list,
+      columns: columns,
+      arabic: language == 'ar',
+    );
+  }
+
+  Widget itemizedSalesMixPanel() {
+    final mixValue = report['itemized_sales_mix'];
+    if (mixValue is! Map || mixValue['kind'] == 'unavailable') {
+      return notice(
+        'تفصيل البنود غير متاح الآن؛ بقي ملخص الفواتير كما هو.',
+        'Item detail is unavailable right now; the invoice summary remains available.',
+      );
+    }
+    final mix = Map<String, dynamic>.from(mixValue);
+    final items = List<Map<String, dynamic>>.from(mix['items'] ?? const [])
+        .map((item) {
+          final basis = item['source_basis'];
+          return {
+            ...item,
+            'item_name': language == 'ar'
+                ? item['item_name'] ?? item['item_name_en']
+                : item['item_name_en'] ?? item['item_name'],
+            'source_basis': basis == 'cashier_snapshot'
+                ? t('لقطة الكاشير المعتمدة', 'Immutable cashier snapshot')
+                : basis == 'cashier_full_refund_line_value_unallocated'
+                ? t(
+                    'استرداد كامل؛ القيمة غير موزعة على البنود',
+                    'Full invoice refund; line value unallocated',
+                  )
+                : t(
+                    'سطر قديم قبل خصم الفاتورة',
+                    'Legacy line before invoice discount',
                   ),
-              ],
+            'item_type': switch (item['item_type']) {
+              'product' => t('منتج', 'Product'),
+              'service' => t('خدمة', 'Service'),
+              _ => t('غير مصنف', 'Unclassified'),
+            },
+          };
+        })
+        .toList();
+    final unitemizedCount = mix['unitemized_invoice_count'];
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          spacing: 16,
+          runSpacing: 4,
+          children: [
+            Text(
+              '${t('الفواتير المفصلة', 'Itemized invoices')}: ${mix['itemized_invoice_count'] ?? 0}',
             ),
+            Text(
+              '${t('صافي البنود المسعّرة', 'Itemized net value')}: ${money(mix['itemized_net_invoice_value'])}',
+            ),
+          ],
+        ),
+        if (unitemizedCount is num && unitemizedCount > 0) ...[
+          const SizedBox(height: 8),
+          notice(
+            'توجد $unitemizedCount فاتورة قديمة بقيمة ${money(mix['unitemized_net_invoice_value'])} لا يمكن توزيع خصمها بأمان على البنود. تظهر أسطرها القديمة قبل الخصم فقط.',
+            '$unitemizedCount legacy invoices (${money(mix['unitemized_net_invoice_value'])}) have no safe line-level discount allocation. Their stored lines are shown before invoice-level discounts only.',
+          ),
         ],
-      ),
+        const SizedBox(height: 6),
+        table(items, [
+          ('item_name', 'الصنف', 'Item'),
+          ('source_basis', 'مصدر التفصيل', 'Detail basis'),
+          ('item_type', 'النوع', 'Type'),
+          ('invoice_count', 'الفواتير', 'Invoices'),
+          ('quantity_sold', 'الكمية', 'Qty sold'),
+          ('quantity_refunded', 'مرتجع', 'Returned'),
+          ('quantity_credited', 'تسوية خدمة', 'Service credits'),
+          ('quantity_net', 'الصافي', 'Net qty'),
+          ('discounts', 'الخصم', 'Discount'),
+          ('refunds', 'الاسترداد', 'Refund'),
+          ('unpaid_credits', 'تسوية غير مدفوعة', 'Unpaid credit'),
+          ('net_invoice_value', 'صافي الفاتورة EGP', 'Net invoice EGP'),
+        ]),
+      ],
     );
   }
 
   Widget reports() {
+    if (tab == 'summary') {
+      if (data?['financial'] != true) {
+        return Column(
+          children: [
+            _summaryReportTabs(),
+            notice(
+              'التقارير المالية غير مصرح بها لهذا الحساب.',
+              'Financial reports are not authorized for this account.',
+            ),
+          ],
+        );
+      }
+      return salesSummaryPage();
+    }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       children: [
-        SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(
-            textDirection: TextDirection.ltr,
-            children: [
-              for (final x in adminReportTabs)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 5, bottom: 16),
-                  child: TextButton.icon(
-                    key: ValueKey('report-${x.$1}'),
-                    style: TextButton.styleFrom(
-                      backgroundColor: tab == x.$1 ? adminAccent : Colors.white,
-                      foregroundColor: tab == x.$1
-                          ? adminNavy
-                          : Colors.blueGrey,
-                      padding: const EdgeInsets.all(16),
-                      shape: const RoundedRectangleBorder(),
-                    ),
-                    onPressed: () => setState(() => tab = x.$1),
-                    icon: const Icon(Icons.description_outlined, size: 20),
-                    label: Text(t(x.$2, x.$3)),
+        Wrap(
+          spacing: 4,
+          runSpacing: 4,
+          children: [
+            for (final x in adminReportTabs)
+              TextButton.icon(
+                key: ValueKey('report-${x.$1}'),
+                style: TextButton.styleFrom(
+                  backgroundColor: tab == x.$1 ? adminAccent : Colors.white,
+                  foregroundColor: tab == x.$1 ? adminNavy : Colors.blueGrey,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 12,
+                    vertical: 9,
                   ),
+                  shape: const RoundedRectangleBorder(),
                 ),
-            ],
-          ),
+                onPressed: () => setState(() => tab = x.$1),
+                icon: const Icon(Icons.description_outlined, size: 18),
+                label: Text(t(x.$2, x.$3)),
+              ),
+          ],
         ),
         band(
           t('التقارير', 'Reports'),
@@ -1605,10 +3038,7 @@ class _AdminConsoleState extends State<AdminConsole> {
                     ),
                   ),
                 ),
-                AdminTrendChart(
-                  payments: rows('payments'),
-                  arabic: language == 'ar',
-                ),
+                ownerSalesChart(),
                 const SizedBox(height: 20),
                 summary(),
               ],
@@ -1629,10 +3059,7 @@ class _AdminConsoleState extends State<AdminConsole> {
               ),
               Column(
                 children: [
-                  AdminTrendChart(
-                    payments: rows('payments'),
-                    arabic: language == 'ar',
-                  ),
+                  ownerSalesChart(),
                   table(
                     List<Map<String, dynamic>>.from(report['hourly'] ?? []),
                     [
@@ -1659,13 +3086,26 @@ class _AdminConsoleState extends State<AdminConsole> {
             ),
             'mix' => panel(
               t('مزيج المبيعات', 'Product Mix'),
-              table(
-                List<Map<String, dynamic>>.from(report['product_mix'] ?? []),
-                [
-                  ('service_name', 'الخدمة / المنتج', 'Service / product'),
-                  ('sale_type', 'النوع', 'Type'),
-                  ('invoices', 'الفواتير', 'Invoices'),
-                  ('total', 'EGP', 'EGP'),
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  itemizedSalesMixPanel(),
+                  const SizedBox(height: 14),
+                  notice(
+                    'ملخص الفواتير القديم يجمع الفاتورة كوحدة واحدة ولا يوزعها على بنودها.',
+                    'The legacy invoice summary groups each invoice as one container and does not allocate it across its lines.',
+                  ),
+                  table(
+                    List<Map<String, dynamic>>.from(
+                      report['product_mix'] ?? [],
+                    ),
+                    [
+                      ('service_name', 'الخدمة / المنتج', 'Service / product'),
+                      ('sale_type', 'النوع', 'Type'),
+                      ('invoices', 'الفواتير', 'Invoices'),
+                      ('total', 'EGP', 'EGP'),
+                    ],
+                  ),
                 ],
               ),
             ),
@@ -1698,7 +3138,11 @@ class _AdminConsoleState extends State<AdminConsole> {
                     [
                       ('category', 'الفئة', 'Category'),
                       ('expense_date', 'التاريخ', 'Date'),
-                      ('amount', 'EGP', 'EGP'),
+                      (
+                        'amount',
+                        'قيمة التحصيل/الاسترداد الصافية',
+                        'Net collected/refunded',
+                      ),
                     ],
                   ),
                 ),
@@ -1725,20 +3169,7 @@ class _AdminConsoleState extends State<AdminConsole> {
           ),
         ),
         const SizedBox(height: 18),
-        Wrap(
-          spacing: 12,
-          runSpacing: 12,
-          children: [
-            for (final action in widget.actions.where(
-              (a) => a.section == section,
-            ))
-              OutlinedButton.icon(
-                onPressed: action.onTap,
-                icon: Icon(action.icon),
-                label: Text(t(action.ar, action.en)),
-              ),
-          ],
-        ),
+        _sectionActions(),
         const SizedBox(height: 18),
         switch (section) {
           'cashier' => panel(
@@ -1841,19 +3272,29 @@ class _AdminConsoleState extends State<AdminConsole> {
                   ),
                 ),
               notice(
-                'أرصدة السلف القديمة مرتبطة بسجل العامل وليست توزيعًا موثقًا حسب الفرع. دورة الرواتب والخصومات والمكافآت الكاملة غير متاحة في الدفتر المشترك الحالي.',
-                'Legacy advances belong to worker records and are not an audited branch allocation. A complete payroll, deductions and bonuses cycle is unavailable in the current shared ledger.',
+                'تفاصيل الراتب والعمولات والحضور والسلف المعتمدة متاحة في تبويب الحضور والرواتب، بينما يعرض هذا الجدول أرصدة السلف القديمة المسجلة منفصلة.',
+                'Salary, commission, attendance and recorded advances are managed in the Attendance & Payroll tab. This table shows the separate legacy advance balance.',
               ),
             ],
           ),
-          'schedules' => panel(
-            t('الجداول والحجوزات', 'Schedules & Bookings'),
-            table(rows('bookings'), [
-              ('service_name', 'الخدمة', 'Service'),
-              ('booking_date', 'التاريخ', 'Date'),
-              ('booking_time', 'الوقت', 'Time'),
-              ('status', 'الحالة', 'Status'),
-            ]),
+          'schedules' => Column(
+            children: [
+              panel(
+                t('الجداول والحجوزات', 'Schedules & Bookings'),
+                table(rows('bookings'), [
+                  ('service_name', 'الخدمة', 'Service'),
+                  ('booking_date', 'التاريخ', 'Date'),
+                  ('booking_time', 'الوقت', 'Time'),
+                  ('status', 'الحالة', 'Status'),
+                ]),
+              ),
+              if (data?['role'] == 'owner')
+                OwnerResourceMaintenancePanel(
+                  key: ValueKey('resource-maintenance-$branch'),
+                  client: widget.client,
+                  branchId: branch,
+                ),
+            ],
           ),
           'crm' => Column(
             children: [
@@ -1930,26 +3371,8 @@ class _AdminConsoleState extends State<AdminConsole> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = ThemeData(
-      useMaterial3: true,
-      colorScheme:
-          ColorScheme.fromSeed(
-            seedColor: adminRoyal,
-            brightness: Brightness.light,
-          ).copyWith(
-            primary: adminRoyal,
-            secondary: adminAccent,
-            onSurface: adminInk,
-          ),
-      scaffoldBackgroundColor: const Color(0xfff1f3f5),
-      fontFamily: 'Arial',
-      inputDecorationTheme: const InputDecorationTheme(
-        border: OutlineInputBorder(),
-        isDense: true,
-        filled: true,
-        fillColor: Colors.white,
-      ),
-    );
+    final compactDesktop = MediaQuery.sizeOf(context).width >= 1000;
+    final theme = sabihaAdminTheme(compactDesktop: compactDesktop);
     return Localizations.override(
       context: context,
       locale: Locale(language ?? 'en'),
@@ -1977,29 +3400,58 @@ class _AdminConsoleState extends State<AdminConsole> {
                         ),
                       ),
                     ),
-                    for (final s in adminSections)
-                      ListTile(
-                        key: ValueKey('admin-drawer-${s.$1}'),
-                        selected: section == s.$1,
-                        selectedTileColor: const Color(0xFFE8EEF5),
-                        leading: Icon(
-                          s.$4,
-                          color: section == s.$1 ? adminRoyal : adminInk,
+                    for (final group in adminNavigationGroups) ...[
+                      Padding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          16,
+                          12,
+                          16,
+                          4,
                         ),
-                        title: Text(
-                          t(s.$2, s.$3),
-                          style: TextStyle(
-                            color: section == s.$1 ? adminRoyal : adminInk,
-                            fontWeight: section == s.$1
-                                ? FontWeight.bold
-                                : FontWeight.normal,
+                        child: Text(
+                          language == 'ar' ? group.$1 : group.$2,
+                          style: const TextStyle(
+                            color: adminRoyal,
+                            fontSize: 12,
+                            fontWeight: FontWeight.w700,
                           ),
                         ),
-                        onTap: () {
-                          setState(() => section = s.$1);
-                          Navigator.of(context).pop();
-                        },
                       ),
+                      for (final id in group.$3)
+                        Builder(
+                          builder: (context) {
+                            final s = adminSections.firstWhere(
+                              (item) => item.$1 == id,
+                            );
+                            return ListTile(
+                              key: ValueKey('admin-drawer-${s.$1}'),
+                              dense: true,
+                              minLeadingWidth: 32,
+                              selected: section == s.$1,
+                              selectedTileColor: const Color(0xFFE8EEF5),
+                              leading: Icon(
+                                s.$4,
+                                color: section == s.$1 ? adminRoyal : adminInk,
+                              ),
+                              title: Text(
+                                t(s.$2, s.$3),
+                                style: TextStyle(
+                                  color: section == s.$1
+                                      ? adminRoyal
+                                      : adminInk,
+                                  fontWeight: section == s.$1
+                                      ? FontWeight.bold
+                                      : FontWeight.normal,
+                                ),
+                              ),
+                              onTap: () {
+                                setState(() => section = s.$1);
+                                Navigator.of(context).pop();
+                              },
+                            );
+                          },
+                        ),
+                    ],
                   ],
                 ),
               ),
@@ -2010,36 +3462,61 @@ class _AdminConsoleState extends State<AdminConsole> {
                   header(),
                   if (busy) const LinearProgressIndicator(),
                   Expanded(
-                    child: error != null
-                        ? Center(
-                            child: Column(
-                              mainAxisSize: MainAxisSize.min,
-                              children: [
-                                Text(
-                                  t(
-                                    'تعذر تحميل البيانات. تحقق من الاتصال والصلاحيات.',
-                                    'Could not load data. Check connection and permissions.',
-                                  ),
-                                ),
-                                TextButton(
-                                  onPressed: load,
-                                  child: Text(t('إعادة المحاولة', 'Retry')),
-                                ),
-                              ],
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final desktop = constraints.maxWidth >= 1000;
+                        final content = Column(
+                          children: [
+                            breadcrumbs(),
+                            Expanded(
+                              child: error != null
+                                  ? Center(
+                                      child: Column(
+                                        mainAxisSize: MainAxisSize.min,
+                                        children: [
+                                          Text(
+                                            t(
+                                              'تعذر تحميل البيانات. تحقق من الاتصال والصلاحيات.',
+                                              'Could not load data. Check connection and permissions.',
+                                            ),
+                                          ),
+                                          TextButton(
+                                            onPressed: load,
+                                            child: Text(
+                                              t('إعادة المحاولة', 'Retry'),
+                                            ),
+                                          ),
+                                        ],
+                                      ),
+                                    )
+                                  : data == null
+                                  ? const SizedBox()
+                                  : SingleChildScrollView(
+                                      child: Align(
+                                        alignment: Alignment.topCenter,
+                                        child: ConstrainedBox(
+                                          constraints: const BoxConstraints(
+                                            maxWidth: 1680,
+                                          ),
+                                          child: Padding(
+                                            padding: EdgeInsets.all(
+                                              desktop ? 16 : 12,
+                                            ),
+                                            child: section == 'overview'
+                                                ? overview()
+                                                : section == 'reports'
+                                                ? reports()
+                                                : module(),
+                                          ),
+                                        ),
+                                      ),
+                                    ),
                             ),
-                          )
-                        : data == null
-                        ? const SizedBox()
-                        : SingleChildScrollView(
-                            child: Padding(
-                              padding: const EdgeInsets.all(24),
-                              child: section == 'overview'
-                                  ? overview()
-                                  : section == 'reports'
-                                  ? reports()
-                                  : module(),
-                            ),
-                          ),
+                          ],
+                        );
+                        return content;
+                      },
+                    ),
                   ),
                 ],
               ),
@@ -2051,145 +3528,738 @@ class _AdminConsoleState extends State<AdminConsole> {
   }
 }
 
-/// Native, interactive payment-event chart. Never uses invoice value as cash received.
+class AdminRecordsTable extends StatefulWidget {
+  const AdminRecordsTable({
+    super.key,
+    required this.records,
+    required this.columns,
+    required this.arabic,
+  });
+
+  final List<Map<String, dynamic>> records;
+  final List<(String, String, String)> columns;
+  final bool arabic;
+
+  @override
+  State<AdminRecordsTable> createState() => _AdminRecordsTableState();
+}
+
+class _AdminRecordsTableState extends State<AdminRecordsTable> {
+  final search = TextEditingController();
+  String? sortColumn;
+  bool ascending = true;
+  int page = 0;
+  static const pageSize = 10;
+
+  String t(String ar, String en) => widget.arabic ? ar : en;
+
+  String value(Map<String, dynamic> row, String key) =>
+      (key == 'invoice_id' ? row['invoice_number'] ?? row[key] : row[key])
+          ?.toString() ??
+      '—';
+
+  @override
+  void dispose() {
+    search.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final needle = search.text.trim().toLowerCase();
+    final rows = widget.records.where((row) {
+      return needle.isEmpty ||
+          widget.columns.any(
+            (column) => value(row, column.$1).toLowerCase().contains(needle),
+          );
+    }).toList();
+    if (sortColumn != null) {
+      rows.sort((a, b) {
+        final av = a[sortColumn!], bv = b[sortColumn!];
+        final comparison = av is num && bv is num
+            ? av.compareTo(bv)
+            : value(
+                a,
+                sortColumn!,
+              ).toLowerCase().compareTo(value(b, sortColumn!).toLowerCase());
+        return ascending ? comparison : -comparison;
+      });
+    }
+    final pageCount = (rows.length / pageSize).ceil();
+    if (pageCount == 0) page = 0;
+    if (pageCount > 0 && page >= pageCount) page = pageCount - 1;
+    final visible = rows.skip(page * pageSize).take(pageSize).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.only(start: 12, end: 12, top: 8),
+          child: SizedBox(
+            width: 360,
+            child: TextField(
+              controller: search,
+              onChanged: (_) => setState(() => page = 0),
+              decoration: InputDecoration(
+                isDense: true,
+                prefixIcon: const Icon(Icons.search, size: 20),
+                hintText: t('بحث في السجلات', 'Search records'),
+                suffixIcon: search.text.isEmpty
+                    ? null
+                    : IconButton(
+                        tooltip: t('مسح البحث', 'Clear search'),
+                        onPressed: () => setState(() {
+                          search.clear();
+                          page = 0;
+                        }),
+                        icon: const Icon(Icons.close, size: 18),
+                      ),
+              ),
+            ),
+          ),
+        ),
+        SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: DataTable(
+            headingRowColor: WidgetStateProperty.all(const Color(0xffeaf0f5)),
+            headingRowHeight: 44,
+            dataRowMinHeight: 42,
+            dataRowMaxHeight: 56,
+            horizontalMargin: 12,
+            columnSpacing: 20,
+            sortColumnIndex: sortColumn == null
+                ? null
+                : widget.columns.indexWhere(
+                    (column) => column.$1 == sortColumn,
+                  ),
+            sortAscending: ascending,
+            columns: [
+              for (final column in widget.columns)
+                DataColumn(
+                  onSort: (_, ascendingNow) => setState(() {
+                    sortColumn = column.$1;
+                    ascending = ascendingNow;
+                    page = 0;
+                  }),
+                  label: Row(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      Text(
+                        t(column.$2, column.$3),
+                        style: const TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                      if (sortColumn == column.$1) ...[
+                        const SizedBox(width: 4),
+                        Icon(
+                          ascending ? Icons.arrow_upward : Icons.arrow_downward,
+                          size: 14,
+                        ),
+                      ],
+                    ],
+                  ),
+                ),
+            ],
+            rows: [
+              for (final row in visible)
+                DataRow(
+                  cells: [
+                    for (final column in widget.columns)
+                      DataCell(
+                        ConstrainedBox(
+                          constraints: const BoxConstraints(maxWidth: 280),
+                          child: SelectableText(
+                            value(row, column.$1),
+                            maxLines: 3,
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+            ],
+          ),
+        ),
+        if (rows.isEmpty)
+          Padding(
+            padding: const EdgeInsets.all(16),
+            child: Text(
+              t('لا توجد نتائج مطابقة للبحث.', 'No matching records.'),
+              textAlign: TextAlign.center,
+            ),
+          ),
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.end,
+            children: [
+              Text(
+                t(
+                  'السجلات ${rows.isEmpty ? 0 : page * pageSize + 1}–${(page * pageSize + visible.length)} من ${rows.length}',
+                  'Rows ${rows.isEmpty ? 0 : page * pageSize + 1}–${page * pageSize + visible.length} of ${rows.length}',
+                ),
+                style: Theme.of(context).textTheme.bodySmall,
+              ),
+              IconButton(
+                tooltip: t('السابق', 'Previous page'),
+                onPressed: page > 0 ? () => setState(() => page--) : null,
+                icon: const Icon(Icons.chevron_left),
+              ),
+              IconButton(
+                tooltip: t('التالي', 'Next page'),
+                onPressed: page + 1 < pageCount
+                    ? () => setState(() => page++)
+                    : null,
+                icon: const Icon(Icons.chevron_right),
+              ),
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+/// Owner sales chart. Its series come from the owner-only branch report and
+/// Cairo-bucketed admin report; payment rows are never used as invoice sales.
 class AdminTrendChart extends StatefulWidget {
   final List<Map<String, dynamic>> payments;
-  final bool arabic;
+  final bool arabic, compact, barChart, salesDataAvailable;
+  final List<Map<String, dynamic>>? dailySales, previousDailySales;
+  final List<Map<String, dynamic>> hourlySales, previousHourlySales;
+  final String? fromDate, toDateExclusive;
+  final String? previousFromDate, previousToDateExclusive;
+  final VoidCallback? onCompareRequested;
   const AdminTrendChart({
     super.key,
     required this.payments,
     required this.arabic,
+    this.compact = false,
+    this.barChart = false,
+    this.dailySales,
+    this.hourlySales = const [],
+    this.previousDailySales,
+    this.previousHourlySales = const [],
+    this.salesDataAvailable = false,
+    this.fromDate,
+    this.toDateExclusive,
+    this.previousFromDate,
+    this.previousToDateExclusive,
+    this.onCompareRequested,
   });
   @override
   State<AdminTrendChart> createState() => _AdminTrendChartState();
 }
 
-class _AdminTrendChartState extends State<AdminTrendChart> {
-  int? hour;
-  @override
-  Widget build(BuildContext context) {
-    final amounts = List<double>.filled(24, 0);
-    for (final p in widget.payments) {
-      final stamp = DateTime.tryParse('${p['created_at']}');
-      if (stamp != null) {
-        // Use the server-computed Cairo hour; never infer accounting time from the device.
-        final h = p['cairo_hour'] as int?;
-        if (h != null && h >= 0 && h < 24) {
-          amounts[h] +=
-              (p['event_type'] == 'sale' ? 1 : -1) *
-              (p['amount'] as num).toDouble();
-        }
+class _SalesPoint {
+  const _SalesPoint(this.label, this.amount);
+  final String label;
+  final double amount;
+}
+
+List<_SalesPoint> _salesPoints({
+  required String granularity,
+  required List<Map<String, dynamic>> daily,
+  required List<Map<String, dynamic>> hourly,
+  String? fromDate,
+  String? toDateExclusive,
+}) {
+  if (granularity == 'hour') {
+    final values = List<double>.filled(24, 0);
+    for (final row in hourly) {
+      final hour = row['hour'];
+      final amount = row['net_billed'];
+      if (hour is int && hour >= 0 && hour < 24 && amount is num) {
+        values[hour] = amount.toDouble();
       }
     }
-    return LayoutBuilder(
-      builder: (c, b) => Column(
-        children: [
-          Text(
-            widget.arabic
-                ? 'حركة المدفوعات · القاهرة'
-                : 'Payment activity · Cairo',
-            style: const TextStyle(color: Colors.blueGrey),
-          ),
-          SizedBox(
-            height: 230,
-            child: GestureDetector(
-              onTapDown: (d) => setState(
-                () =>
-                    hour = ((d.localPosition.dx - 36) / (b.maxWidth - 52) * 23)
-                        .round()
-                        .clamp(0, 23),
+    return [
+      for (var h = 0; h < 24; h++)
+        _SalesPoint('${h.toString().padLeft(2, '0')}:00', values[h]),
+    ];
+  }
+  final dailyMap = <String, double>{};
+  for (final row in daily) {
+    final key = '${row['day']}';
+    final amount = row['sales'];
+    if (DateTime.tryParse(key) != null && amount is num) {
+      dailyMap[key] = amount.toDouble();
+    }
+  }
+  final from = DateTime.tryParse(fromDate ?? '');
+  final to = DateTime.tryParse(toDateExclusive ?? '');
+  if (from == null || to == null || !to.isAfter(from)) return const [];
+  final grouped = <String, double>{};
+  for (
+    var date = from;
+    date.isBefore(to);
+    date = date.add(const Duration(days: 1))
+  ) {
+    final bucket = switch (granularity) {
+      'week' => date.subtract(Duration(days: date.weekday - 1)),
+      'month' => DateTime(date.year, date.month),
+      'year' => DateTime(date.year),
+      _ => date,
+    };
+    final key =
+        '${bucket.year.toString().padLeft(4, '0')}-${bucket.month.toString().padLeft(2, '0')}-${bucket.day.toString().padLeft(2, '0')}';
+    grouped.update(
+      key,
+      (value) =>
+          value +
+          (dailyMap['${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}'] ??
+              0),
+      ifAbsent: () =>
+          dailyMap['${date.year.toString().padLeft(4, '0')}-${date.month.toString().padLeft(2, '0')}-${date.day.toString().padLeft(2, '0')}'] ??
+          0,
+    );
+  }
+  return [
+    for (final entry in grouped.entries)
+      _SalesPoint(
+        granularity == 'year'
+            ? entry.key.substring(0, 4)
+            : granularity == 'month'
+            ? entry.key.substring(0, 7)
+            : entry.key.substring(5),
+        entry.value,
+      ),
+  ];
+}
+
+class _AdminTrendChartState extends State<AdminTrendChart> {
+  int? selected;
+  late bool bars;
+  bool compare = false;
+  String granularity = 'day';
+
+  @override
+  void initState() {
+    super.initState();
+    bars = widget.barChart;
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final salesMode = widget.fromDate != null && widget.toDateExclusive != null;
+    if (!salesMode) return _legacyPaymentChart();
+    final primary = _salesPoints(
+      granularity: granularity,
+      daily: widget.dailySales ?? const [],
+      hourly: widget.hourlySales,
+      fromDate: widget.fromDate,
+      toDateExclusive: widget.toDateExclusive,
+    );
+    final previous = compare && widget.previousDailySales != null
+        ? _salesPoints(
+            granularity: granularity,
+            daily: widget.previousDailySales!,
+            hourly: widget.previousHourlySales,
+            fromDate: widget.previousFromDate,
+            toDateExclusive: widget.previousToDateExclusive,
+          )
+        : const <_SalesPoint>[];
+    final height = widget.compact ? 158.0 : 252.0;
+    final available = widget.salesDataAvailable;
+    final hasSales =
+        primary.any((point) => point.amount != 0) ||
+        previous.any((point) => point.amount != 0);
+    final chartValues = primary.map((point) => point.amount).toList();
+    final previousValues = previous.map((point) => point.amount).toList();
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Wrap(
+          alignment: WrapAlignment.spaceBetween,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          spacing: 8,
+          runSpacing: 6,
+          children: [
+            Text(
+              widget.arabic
+                  ? 'قيمة الفواتير النشطة · EGP'
+                  : 'Active invoice sales · EGP',
+              style: const TextStyle(
+                color: adminInk,
+                fontSize: 12,
+                fontWeight: FontWeight.w700,
               ),
-              onPanUpdate: (d) => setState(
-                () =>
-                    hour = ((d.localPosition.dx - 36) / (b.maxWidth - 52) * 23)
-                        .round()
-                        .clamp(0, 23),
+            ),
+            Wrap(
+              crossAxisAlignment: WrapCrossAlignment.center,
+              spacing: 4,
+              children: [
+                DropdownButton<String>(
+                  key: const ValueKey('sales-chart-granularity'),
+                  value: granularity,
+                  isDense: true,
+                  underline: const SizedBox.shrink(),
+                  items:
+                      [
+                            ('hour', 'بالساعة', 'Hourly'),
+                            ('day', 'يومي', 'Daily'),
+                            ('week', 'أسبوعي', 'Weekly'),
+                            ('month', 'شهري', 'Monthly'),
+                            ('year', 'سنوي', 'Yearly'),
+                          ]
+                          .map(
+                            (item) => DropdownMenuItem(
+                              value: item.$1,
+                              child: Text(
+                                widget.arabic ? item.$2 : item.$3,
+                                style: const TextStyle(fontSize: 11),
+                              ),
+                            ),
+                          )
+                          .toList(),
+                  onChanged: (value) => setState(() {
+                    granularity = value ?? 'day';
+                    selected = null;
+                  }),
+                ),
+                IconButton(
+                  key: ValueKey('sales-chart-type-${bars ? 'bars' : 'line'}'),
+                  tooltip: widget.arabic
+                      ? 'تبديل نوع الرسم'
+                      : 'Change chart type',
+                  visualDensity: VisualDensity.compact,
+                  iconSize: 17,
+                  onPressed: () => setState(() => bars = !bars),
+                  icon: Icon(
+                    bars ? Icons.show_chart : Icons.bar_chart,
+                    color: adminRoyal,
+                  ),
+                ),
+                TextButton.icon(
+                  key: const ValueKey('sales-chart-compare'),
+                  onPressed: () {
+                    if (!compare && widget.previousDailySales == null) {
+                      widget.onCompareRequested?.call();
+                    }
+                    setState(() => compare = !compare);
+                  },
+                  style: TextButton.styleFrom(
+                    minimumSize: const Size(40, 32),
+                    padding: const EdgeInsets.symmetric(horizontal: 7),
+                    visualDensity: VisualDensity.compact,
+                  ),
+                  icon: Icon(
+                    compare
+                        ? Icons.compare_arrows
+                        : Icons.compare_arrows_outlined,
+                    size: 15,
+                    color: compare ? adminNavy : adminRoyal,
+                  ),
+                  label: Text(
+                    widget.arabic ? 'مقارنة' : 'Compare',
+                    style: const TextStyle(fontSize: 11),
+                  ),
+                ),
+              ],
+            ),
+          ],
+        ),
+        if (!available)
+          Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8),
+            child: Text(
+              widget.dailySales != null
+                  ? (widget.arabic
+                        ? 'أزل فلاتر الموظف والخدمة والدفع لعرض الرسم الإجمالي للفرع.'
+                        : 'Clear employee, service and payment filters to show the branch-wide chart.')
+                  : (widget.arabic
+                        ? 'تعذر تحميل سلسلة المبيعات المصرح بها.'
+                        : 'The authorized sales series could not be loaded.'),
+              style: const TextStyle(color: Colors.blueGrey, fontSize: 11),
+            ),
+          )
+        else ...[
+          SizedBox(
+            height: height,
+            child: GestureDetector(
+              onTapDown: (details) => _selectPoint(
+                details.localPosition.dx,
+                context,
+                primary.length,
+              ),
+              onPanUpdate: (details) => _selectPoint(
+                details.localPosition.dx,
+                context,
+                primary.length,
               ),
               child: MouseRegion(
-                onHover: (e) => setState(
-                  () => hour =
-                      ((e.localPosition.dx - 36) / (b.maxWidth - 52) * 23)
-                          .round()
-                          .clamp(0, 23),
+                onHover: (event) => _selectPoint(
+                  event.localPosition.dx,
+                  context,
+                  primary.length,
                 ),
                 child: CustomPaint(
-                  size: Size(b.maxWidth, 230),
-                  painter: _TrendPainter(amounts, hour),
+                  key: const ValueKey('admin-trend-painter'),
+                  size: Size.infinite,
+                  painter: _TrendPainter(
+                    chartValues,
+                    selected,
+                    labels: [for (final point in primary) point.label],
+                    secondary: previousValues,
+                    bars: bars,
+                    compact: widget.compact,
+                  ),
                 ),
               ),
             ),
           ),
-          Text(
-            hour == null
-                ? (widget.arabic
-                      ? 'مرر أو اضغط لعرض القيمة الدقيقة'
-                      : 'Hover or tap for exact value')
-                : '${hour.toString().padLeft(2, '0')}:00 · ${amounts[hour!].toStringAsFixed(2)} EGP',
-            style: const TextStyle(color: adminRoyal),
-          ),
+          if (!hasSales)
+            Center(
+              child: Padding(
+                padding: const EdgeInsets.only(top: 2),
+                child: Text(
+                  widget.arabic
+                      ? 'لا توجد مبيعات خلال الفترة المحددة'
+                      : 'No sales during the selected period',
+                  style: const TextStyle(color: Colors.blueGrey, fontSize: 11),
+                ),
+              ),
+            )
+          else if (selected != null && primary.isNotEmpty)
+            Text(
+              '${primary[selected!.clamp(0, primary.length - 1)].label}: ${primary[selected!.clamp(0, primary.length - 1)].amount.toStringAsFixed(2)} EGP'
+              '${previous.isNotEmpty ? ' · ${widget.arabic ? 'السابقة' : 'Prior'}: ${previous[(selected! * previous.length / primary.length).floor().clamp(0, previous.length - 1)].amount.toStringAsFixed(2)} EGP' : ''}',
+              textAlign: TextAlign.center,
+              style: const TextStyle(
+                color: adminRoyal,
+                fontSize: 11,
+                fontWeight: FontWeight.w600,
+              ),
+            )
+          else
+            Text(
+              widget.arabic
+                  ? 'مرر المؤشر أو المس الرسم لعرض القيمة'
+                  : 'Hover or tap the chart for values',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.blueGrey, fontSize: 10),
+            ),
+          if (compare && widget.previousDailySales == null)
+            Text(
+              widget.arabic
+                  ? 'جارٍ تحميل الفترة السابقة…'
+                  : 'Loading previous period…',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.blueGrey, fontSize: 10),
+            ),
+          if (compare && previous.isNotEmpty)
+            Text(
+              widget.arabic
+                  ? 'الأزرق: الفترة الحالية · الفضي: الفترة السابقة'
+                  : 'Blue: current period · silver: previous period',
+              textAlign: TextAlign.center,
+              style: const TextStyle(color: Colors.blueGrey, fontSize: 10),
+            ),
         ],
-      ),
+      ],
+    );
+  }
+
+  void _selectPoint(double x, BuildContext context, int count) {
+    if (count <= 0) return;
+    final width = context.size?.width ?? 0;
+    final plotWidth = width - (widget.compact ? 50 : 58);
+    if (plotWidth <= 0) return;
+    final index = ((x - (widget.compact ? 38 : 42)) / plotWidth * (count - 1))
+        .round()
+        .clamp(0, count - 1);
+    if (selected != index) setState(() => selected = index);
+  }
+
+  Widget _legacyPaymentChart() {
+    final values = List<double>.filled(24, 0);
+    var count = 0;
+    for (final payment in widget.payments) {
+      final hour = payment['cairo_hour'];
+      final amount = payment['amount'];
+      if (hour is! int || hour < 0 || hour > 23 || amount is! num) continue;
+      values[hour] +=
+          (payment['event_type'] == 'sale' ? 1 : -1) * amount.toDouble();
+      count++;
+    }
+    return Column(
+      children: [
+        Text(
+          widget.arabic
+              ? 'حركة المدفوعات · القاهرة'
+              : 'Payment activity · Cairo',
+          style: const TextStyle(color: Colors.blueGrey, fontSize: 11),
+        ),
+        SizedBox(
+          height: widget.compact ? 112 : 230,
+          child: count == 0
+              ? Center(
+                  child: Text(
+                    widget.arabic
+                        ? 'لا توجد حركات دفع مسجلة في الفترة المحددة.'
+                        : 'No payment events recorded for this period.',
+                    style: const TextStyle(
+                      color: Colors.blueGrey,
+                      fontSize: 12,
+                    ),
+                  ),
+                )
+              : CustomPaint(
+                  key: const ValueKey('admin-trend-painter'),
+                  size: Size.infinite,
+                  painter: _TrendPainter(
+                    values,
+                    selected,
+                    labels: [for (var h = 0; h < 24; h++) '$h'],
+                    bars: widget.barChart,
+                    compact: widget.compact,
+                  ),
+                ),
+        ),
+      ],
     );
   }
 }
 
 class _TrendPainter extends CustomPainter {
-  final List<double> values;
+  final List<double> values, secondary;
+  final List<String> labels;
   final int? selected;
-  _TrendPainter(this.values, this.selected);
+  final bool bars, compact;
+  const _TrendPainter(
+    this.values,
+    this.selected, {
+    required this.labels,
+    this.secondary = const [],
+    this.bars = false,
+    this.compact = false,
+  });
+
   @override
   void paint(Canvas canvas, Size size) {
-    const left = 36.0;
-    final width = size.width - 52, height = size.height - 42;
-    final upper = values.fold<double>(1, math.max);
-    final lower = values.fold<double>(0, math.min);
-    final span = upper - lower;
-    final pen = Paint()
+    if (size.width <= 0 || size.height <= 0 || values.isEmpty) return;
+    final left = compact ? 40.0 : 46.0;
+    final right = 12.0;
+    final top = 12.0;
+    final bottom = compact ? 26.0 : 30.0;
+    final plotWidth = math.max(1.0, size.width - left - right);
+    final plotHeight = math.max(1.0, size.height - top - bottom);
+    final all = [...values, ...secondary];
+    final maxValue = all.fold<double>(0, math.max);
+    final minValue = all.fold<double>(0, math.min);
+    final span = math.max(1.0, maxValue - minValue);
+    final grid = Paint()
       ..color = const Color(0xffdde3e7)
       ..strokeWidth = 1;
-    void label(String s, Offset o) {
-      final tp = TextPainter(
+    void drawLabel(String text, Offset offset) {
+      final painter = TextPainter(
         text: TextSpan(
-          text: s,
-          style: const TextStyle(color: Colors.blueGrey, fontSize: 10),
+          text: text,
+          style: const TextStyle(color: Colors.blueGrey, fontSize: 9),
         ),
         textDirection: TextDirection.ltr,
-      )..layout();
-      tp.paint(canvas, o);
+        maxLines: 1,
+      )..layout(maxWidth: 64);
+      painter.paint(canvas, offset);
     }
 
-    for (var i = 0; i < 5; i++) {
-      final y = 12 + height * i / 4;
-      canvas.drawLine(Offset(left, y), Offset(size.width - 16, y), pen);
-      label((upper - span * i / 4).toStringAsFixed(0), Offset(0, y));
-    }
-    final path = Path();
-    for (var h = 0; h < 24; h++) {
-      final point = Offset(
-        left + width * h / 23,
-        12 + height - ((values[h] - lower) / span) * height,
-      );
-      if (h == 0) {
-        path.moveTo(point.dx, point.dy);
-      } else {
-        path.lineTo(point.dx, point.dy);
+    double yFor(double value) =>
+        top + plotHeight - ((value - minValue) / span) * plotHeight;
+    for (var row = 0; row < 5; row++) {
+      final y = top + plotHeight * row / 4;
+      canvas.drawLine(Offset(left, y), Offset(size.width - right, y), grid);
+      if (!compact || row == 0 || row == 4) {
+        drawLabel(
+          (maxValue - span * row / 4).toStringAsFixed(0),
+          Offset(0, y - 5),
+        );
       }
-      canvas.drawCircle(
-        point,
-        selected == h ? 5 : 3,
-        Paint()..color = adminAccent,
-      );
-      if (h % 3 == 0) label('$h', Offset(point.dx - 4, size.height - 20));
     }
-    canvas.drawPath(
-      path,
-      Paint()
-        ..color = adminRoyal
-        ..strokeWidth = 2
-        ..style = PaintingStyle.stroke,
-    );
+    final count = values.length;
+    final step = plotWidth / math.max(1, count);
+    final zeroY = yFor(0);
+    if (bars) {
+      for (var i = 0; i < count; i++) {
+        final groupWidth = step * .74;
+        final seriesCount = secondary.isEmpty ? 1 : 2;
+        final barWidth = math.max(1.0, groupWidth / (seriesCount + .25));
+        final baseX = left + step * i + (step - groupWidth) / 2;
+        void drawBar(double value, int slot, Color color) {
+          final x1 = baseX + slot * barWidth;
+          final rect = Rect.fromLTRB(
+            x1,
+            math.min(yFor(value), zeroY),
+            x1 + barWidth * .9,
+            math.max(yFor(value), zeroY),
+          );
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(rect, const Radius.circular(1.5)),
+            Paint()..color = selected == i && slot == 0 ? adminAccent : color,
+          );
+        }
+
+        drawBar(values[i], 0, const Color(0xff3685a2));
+        if (i < secondary.length) drawBar(secondary[i], 1, adminSilver);
+      }
+    } else {
+      void drawLine(List<double> series, Color color, {bool primary = false}) {
+        if (series.isEmpty) return;
+        final path = Path();
+        for (var i = 0; i < series.length; i++) {
+          final x =
+              left +
+              (series.length == 1
+                  ? plotWidth / 2
+                  : plotWidth * i / (series.length - 1));
+          final point = Offset(x, yFor(series[i]));
+          if (i == 0) {
+            path.moveTo(point.dx, point.dy);
+          } else {
+            path.lineTo(point.dx, point.dy);
+          }
+          canvas.drawCircle(
+            point,
+            primary && selected == i ? 4.5 : 2.7,
+            Paint()..color = primary && selected == i ? adminAccent : color,
+          );
+        }
+        canvas.drawPath(
+          path,
+          Paint()
+            ..color = color
+            ..strokeWidth = 2
+            ..style = PaintingStyle.stroke,
+        );
+      }
+
+      drawLine(secondary, adminSilver);
+      drawLine(values, adminRoyal, primary: true);
+    }
+    final labelStep = math.max(1, (count / (compact ? 6 : 10)).ceil());
+    for (var i = 0; i < count; i += labelStep) {
+      final x =
+          left + (count == 1 ? plotWidth / 2 : plotWidth * i / (count - 1));
+      drawLabel(
+        labels.length > i ? labels[i] : '$i',
+        Offset(math.max(0, x - 18), size.height - bottom + 5),
+      );
+    }
+    if (selected != null && selected! < values.length) {
+      final x =
+          left +
+          (count == 1 ? plotWidth / 2 : plotWidth * selected! / (count - 1));
+      canvas.drawLine(
+        Offset(x, top),
+        Offset(x, top + plotHeight),
+        Paint()
+          ..color = adminRoyal.withValues(alpha: .25)
+          ..strokeWidth = 1,
+      );
+    }
   }
 
   @override
-  bool shouldRepaint(covariant _TrendPainter old) => true;
+  bool shouldRepaint(covariant _TrendPainter old) =>
+      old.values != values ||
+      old.secondary != secondary ||
+      old.selected != selected ||
+      old.bars != bars ||
+      old.labels != labels;
 }

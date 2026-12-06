@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'pdf_font_assets.dart';
+
 Future<Uint8List> buildShiftPdf(
   Map<String, dynamic> t,
   String branch,
@@ -14,11 +16,11 @@ Future<Uint8List> buildShiftPdf(
     author: 'Sabiha Hub',
   );
   final arabic = pw.Font.ttf(fontBytes.buffer.asByteData());
-  final latin = pw.Font.helvetica();
+  final latin = await loadSabihaLatinPdfFont();
   pw.Text ar(String value, {double size = 12}) => pw.Text(
     value,
     textDirection: pw.TextDirection.rtl,
-    style: pw.TextStyle(font: arabic, fontSize: size),
+    style: pw.TextStyle(font: arabic, fontFallback: [latin], fontSize: size),
   );
   pw.Text en(String value, {double size = 11}) => pw.Text(
     value,
@@ -29,7 +31,27 @@ Future<Uint8List> buildShiftPdf(
       RegExp(r'[\u0600-\u06ff]').hasMatch(value) ? ar(value) : en(value);
   final rows = [
     ['نقدية افتتاحية', 'Opening cash', '${t['opening_cash']} EGP'],
+    if (t['cash_tendered_total'] != null)
+      [
+        'نقد مستلم مسجل',
+        'Cash received recorded',
+        '${t['cash_tendered_total']} EGP',
+      ],
+    if (t['cash_collected_tender_total'] != null)
+      [
+        'صافي نقد مفصل',
+        'Net cash with tender detail',
+        '${t['cash_collected_tender_total']} EGP',
+      ],
+    if (t['change_given_total'] != null)
+      ['باقي مسجل', 'Change recorded', '${t['change_given_total']} EGP'],
     ['صافي النقدي', 'Cash payments net', '${t['cash_payments_net']} EGP'],
+    if (t['cash_tender_missing_records'] != null)
+      [
+        'إيصالات نقدية بلا تفاصيل مستلم/باقٍ',
+        'Cash receipts missing tender/change details',
+        '${t['cash_tender_missing_records']}',
+      ],
     [
       'صافي الإلكتروني',
       'Electronic payments net',

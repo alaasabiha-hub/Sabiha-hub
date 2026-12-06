@@ -13,8 +13,9 @@ const settings: Record<string, string> = {
 const env = (key: string) => settings[key];
 const evidence = (count = 20) => ({
   as_of: "2026-11-14T10:00:00Z",
-  branch_id: "MUST_NOT_SEND",
-  documents: ["MUST_NOT_SEND"],
+  branch_id: "00000000-0000-4000-8000-000000000001",
+  scope: "selected_active_branch",
+  documents: ["synthetic-private-document-placeholder"],
   metrics: [{
     code: "billed_revenue",
     value: 100,
@@ -46,6 +47,7 @@ const request = (extra: Record<string, unknown> = {}) =>
       action: "advise",
       from: "2026-11-01",
       to: "2026-11-14",
+      branch_id: "00000000-0000-4000-8000-000000000001",
       language: "en",
       consent: true,
       ...extra,
@@ -75,7 +77,7 @@ function mock(
     if (url.endsWith("/auth/v1/user")) {
       return new Response("{}", { status: options.authDenied ? 401 : 200 });
     }
-    if (url.endsWith("/get_owner_business_insights")) {
+    if (url.endsWith("/get_owner_business_insights_for_branch")) {
       return new Response(
         JSON.stringify(
           options.denied ? { code: "42501" } : evidence(options.count),
@@ -164,24 +166,44 @@ Deno.test("QA loopback fallback permits only exact local browser origins", async
     key === "OWNER_EVIDENCE_AI_APP_ORIGIN" || key === "APP_ORIGIN"
       ? undefined
       : settings[key];
-  const preflight = await handler(localEnv, async () => {
-    throw Error("preflight must not reach Supabase");
-  })(new Request("https://edge.example.test", {
-    method: "OPTIONS",
-    headers: { Origin: "http://127.0.0.1:8790" },
-  }));
-  assert(preflight.status === 204);
-  assert(
-    preflight.headers.get("Access-Control-Allow-Origin") ===
+  for (
+    const origin of [
+      "http://127.0.0.1:8769",
+      "http://localhost:8769",
       "http://127.0.0.1:8790",
+      "http://localhost:8790",
+    ]
+  ) {
+    const preflight = await handler(localEnv, async () => {
+      throw Error("preflight must not reach Supabase");
+    })(
+      new Request("https://edge.example.test", {
+        method: "OPTIONS",
+        headers: { Origin: origin },
+      }),
+    );
+    assert(preflight.status === 204);
+    assert(preflight.headers.get("Access-Control-Allow-Origin") === origin);
+  }
+
+  const cashierOrigin = await handler(localEnv, async () => {
+    throw Error("cashier origin must not reach owner advisor");
+  })(
+    new Request("https://edge.example.test", {
+      method: "OPTIONS",
+      headers: { Origin: "http://127.0.0.1:8768" },
+    }),
   );
+  assert(cashierOrigin.status === 403);
 
   const denied = await handler(localEnv, async () => {
     throw Error("denied origin must not reach Supabase");
-  })(new Request("https://edge.example.test", {
-    method: "OPTIONS",
-    headers: { Origin: "https://attacker.example" },
-  }));
+  })(
+    new Request("https://edge.example.test", {
+      method: "OPTIONS",
+      headers: { Origin: "https://attacker.example" },
+    }),
+  );
   assert(denied.status === 403);
   assert(denied.headers.get("Access-Control-Allow-Origin") === null);
 });

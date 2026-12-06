@@ -4,6 +4,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 abstract class OwnerCouponGateway {
   bool get current;
   Future<String> defaultBranch();
+  Future<List<Map<String, dynamic>>> branches();
   Future<List<Map<String, dynamic>>> services(String branch);
   Future<List<Map<String, dynamic>>> coupons(String branch);
   Future<void> save({String? couponId, required Map<String, dynamic> values});
@@ -35,6 +36,17 @@ class SupabaseOwnerCouponGateway implements OwnerCouponGateway {
       throw StateError('Active branch unavailable');
     }
     return result;
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> branches() async {
+    _requireCurrent();
+    final result = await client
+        .from('business_branches')
+        .select('branch_id,name_ar,name_en,is_active,is_default')
+        .order('name_en');
+    _requireCurrent();
+    return List<Map<String, dynamic>>.from(result);
   }
 
   @override
@@ -108,6 +120,7 @@ class _OwnerCouponsScreenState extends State<OwnerCouponsScreen> {
   late final OwnerCouponGateway api =
       widget.gateway ?? SupabaseOwnerCouponGateway(widget.client);
   String? branch, error;
+  List<Map<String, dynamic>> branchRows = [];
   List<Map<String, dynamic>> services = [], coupons = [];
   bool loading = false;
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
@@ -126,13 +139,21 @@ class _OwnerCouponsScreenState extends State<OwnerCouponsScreen> {
       error = null;
     });
     try {
-      final selectedBranch = branch ?? await api.defaultBranch();
+      final loadedBranches = branchRows.isEmpty
+          ? await api.branches()
+          : branchRows;
+      final defaultBranch = branch ?? await api.defaultBranch();
+      if (!loadedBranches.any((row) => row['branch_id'] == defaultBranch)) {
+        throw StateError('Selected branch is not available to this owner');
+      }
+      final selectedBranch = defaultBranch;
       final loaded = await Future.wait([
         api.services(selectedBranch),
         api.coupons(selectedBranch),
       ]);
       if (!mounted || !api.current) return;
       setState(() {
+        branchRows = loadedBranches;
         branch = selectedBranch;
         services = loaded[0];
         coupons = loaded[1];
@@ -149,6 +170,24 @@ class _OwnerCouponsScreenState extends State<OwnerCouponsScreen> {
     } finally {
       if (mounted) setState(() => loading = false);
     }
+  }
+
+  void selectBranch(String value) {
+    if (loading || !api.current || value == branch) return;
+    setState(() {
+      branch = value;
+      services = [];
+      coupons = [];
+      error = null;
+    });
+    load();
+  }
+
+  String branchLabel(Map<String, dynamic> row) {
+    final name = ar ? row['name_ar'] : row['name_en'];
+    final fallback = ar ? row['name_en'] : row['name_ar'];
+    final suffix = row['is_active'] == true ? '' : t(' · متوقف', ' · inactive');
+    return '${name ?? fallback ?? row['branch_id']}$suffix';
   }
 
   Future<void> edit([Map<String, dynamic>? coupon]) async {
@@ -276,6 +315,51 @@ class _OwnerCouponsScreenState extends State<OwnerCouponsScreen> {
                                 ),
                               ),
                             ),
+                            if (branchRows.length > 1)
+                              Card(
+                                child: Padding(
+                                  padding: const EdgeInsets.symmetric(
+                                    horizontal: 16,
+                                    vertical: 8,
+                                  ),
+                                  child: DropdownButtonFormField<String>(
+                                    key: ValueKey('coupon-branch-$branch'),
+                                    initialValue: branch,
+                                    decoration: InputDecoration(
+                                      labelText: t(
+                                        'فرع الكوبون',
+                                        'Coupon branch',
+                                      ),
+                                    ),
+                                    items: branchRows
+                                        .map(
+                                          (row) => DropdownMenuItem<String>(
+                                            value: row['branch_id'] as String,
+                                            child: Text(branchLabel(row)),
+                                          ),
+                                        )
+                                        .toList(),
+                                    onChanged: loading || !api.current
+                                        ? null
+                                        : (value) {
+                                            if (value != null) {
+                                              selectBranch(value);
+                                            }
+                                          },
+                                  ),
+                                ),
+                              )
+                            else if (branchRows.isNotEmpty)
+                              ListTile(
+                                leading: const Icon(Icons.store_outlined),
+                                title: Text(
+                                  t('الفرع', 'Branch'),
+                                  style: const TextStyle(
+                                    fontWeight: FontWeight.w600,
+                                  ),
+                                ),
+                                subtitle: Text(branchLabel(branchRows.first)),
+                              ),
                             if (coupons.isEmpty)
                               Card(
                                 child: Padding(

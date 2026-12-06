@@ -29,11 +29,15 @@ class PointsCheckoutGateway extends base.CheckoutGateway {
           },
           'balance_reserved': true,
           'payment_confirmed': false,
-          'verbal_notice_ar': 'موافقة شفهية',
-          'verbal_notice_en': 'Verbal approval',
+          'signed_notice_ar': 'موافقة موقعة لنفس الفاتورة فقط',
+          'signed_notice_en': 'Signed terms for this invoice only',
         },
         if (approved)
-          'approval': {'reservation_id': 'held', 'consent_id': 'verbal'},
+          'approval': {
+            'reservation_id': 'held',
+            'consent_id': 'signed-consent',
+            'approval_id': 'manager-approved-once',
+          },
         'buckets': [],
         'documents': [],
       };
@@ -42,6 +46,12 @@ class PointsCheckoutGateway extends base.CheckoutGateway {
       pointIssues.add(Map.from(params));
       return super.call('issue_cashier_mixed_invoice', params);
     }
+    if (name == 'get_cashier_checkout_state') {
+      final state = await super.call(name, params);
+      (state['binding'] as Map)['subject'] = {'kind': 'offline_profile'};
+      state['offline_profile_issue_supported'] = true;
+      return state;
+    }
     if (name == 'release_cashier_mixed_points') return {'released': true};
     return super.call(name, params);
   }
@@ -49,15 +59,19 @@ class PointsCheckoutGateway extends base.CheckoutGateway {
 
 void main() {
   testWidgets(
-    'Recovered verbal approval routes actual checkout to funded issuer, cash separate',
+    'Signed customer consent and independent manager approval route original invoice to points issuer',
     (t) async {
       final g = PointsCheckoutGateway();
       await base.mount(t, g, 'ar', 390, services: true);
-      expect(find.textContaining('سُجلت الموافقة'), findsOneWidget);
+      expect(
+        find.textContaining('سُجل توقيع العميل واعتماد المدير'),
+        findsOneWidget,
+      );
+      expect(find.textContaining('موافقة شفهية'), findsNothing);
       await base.press(t, 'checkout_issue');
       expect(g.pointIssues.length, 1);
       expect(g.pointIssues.single['p_reservation'], 'held');
-      expect(g.pointIssues.single['p_consent'], 'verbal');
+      expect(g.pointIssues.single['p_consent'], 'signed-consent');
       expect(g.pointIssues.single['p_start'], '2026-11-15T10:10:00Z');
       expect(
         g.pointIssues.single.containsKey('p_expected_binding_version'),

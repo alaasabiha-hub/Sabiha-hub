@@ -19,12 +19,22 @@ class SupabaseOwnerSystemHealthGateway implements OwnerSystemHealthGateway {
     if (actor == null || client.auth.currentUser?.id != actor) {
       throw StateError('Session changed');
     }
-    return Map<String, dynamic>.from(
+    final evidence = Map<String, dynamic>.from(
       await client.rpc(
         'get_owner_system_health',
         params: {'p_branch': branchId},
       ) as Map,
     );
+    if (actor == null || client.auth.currentUser?.id != actor) {
+      throw StateError('Session changed');
+    }
+    evidence['operational_queues'] = Map<String, dynamic>.from(
+      await client.rpc(
+        'get_owner_sync_queue_health',
+        params: {'p_branch': branchId},
+      ) as Map,
+    );
+    return evidence;
   }
 }
 
@@ -136,7 +146,8 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
           probe['source'] != 'authenticated_database_round_trip' ||
           probe['state'] != 'working' ||
           worker['checked_at'] != value['checked_at'] ||
-          value['other_checks'] is! Map) {
+          value['other_checks'] is! Map ||
+          value['operational_queues'] is! Map) {
         throw StateError('Unverified response');
       }
       final other = Map<String, dynamic>.from(value['other_checks'] as Map);
@@ -144,6 +155,39 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
         (check) => check is! Map || check['state'] != 'not_checked',
       )) {
         throw StateError('Unsupported independent evidence');
+      }
+      final queues = Map<String, dynamic>.from(
+        value['operational_queues'] as Map,
+      );
+      final queueRows = Map<String, dynamic>.from(queues['queues'] as Map);
+      if (queues['source'] != 'recorded_operational_queue_rows' ||
+          queues['scope'] != 'queue_state_counts_only' ||
+          queues['branch_id'] != widget.branchId ||
+          DateTime.tryParse(queues['checked_at']?.toString() ?? '') == null ||
+          queues['auth_access_attempts'] is! Map ||
+          (queues['auth_access_attempts'] as Map)['state'] != 'not_checked' ||
+          queueRows.keys.toSet().difference(const {
+            'customer_push',
+            'receipt_print',
+            'document_expiry',
+            'marketing_campaigns',
+          }).isNotEmpty ||
+          queueRows.length != 4 ||
+          queueRows.values.any((row) {
+            if (row is! Map) return true;
+            final state = row['state'];
+            return !const {
+                  'needs_review',
+                  'pending',
+                  'no_open_failures_recorded',
+                }.contains(state) ||
+                row.entries.any(
+                  (entry) =>
+                      entry.key.endsWith('_count') &&
+                      (entry.value is! int || (entry.value as int) < 0),
+                );
+          })) {
+        throw StateError('Unverified queue response');
       }
       setState(() => evidence = value);
     } catch (_) {
@@ -164,6 +208,12 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
       ? t('لوحظ التنفيذ', 'Execution observed')
       : state == 'failed'
       ? t('لوحظ تعثر يحتاج مراجعة', 'Observed failure needs review')
+      : state == 'needs_review'
+      ? t('توجد عناصر متعثرة للمراجعة', 'Recorded failures need review')
+      : state == 'pending'
+      ? t('توجد عناصر معلقة', 'Pending items are recorded')
+      : state == 'no_open_failures_recorded'
+      ? t('لا توجد حالات فشل مفتوحة مسجلة', 'No open failures are recorded')
       : t('لم يتم التحقق', 'Not checked');
   String reason(dynamic value) {
     return switch (value) {
@@ -231,7 +281,11 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
     final worker = Map<String, dynamic>.from(
           evidence!['background_worker'] as Map,
         ),
-        other = Map<String, dynamic>.from(evidence!['other_checks'] as Map);
+        other = Map<String, dynamic>.from(evidence!['other_checks'] as Map),
+        queueEvidence = Map<String, dynamic>.from(
+          evidence!['operational_queues'] as Map,
+        ),
+        queues = Map<String, dynamic>.from(queueEvidence['queues'] as Map);
     final names = <String, String>{
       'booking_success': t('نجاح الحجوزات', 'Booking success'),
       'invoice_success': t('نجاح الفواتير', 'Invoice success'),
@@ -245,6 +299,12 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
       'backup_restore': t('النسخ والاستعادة', 'Backup and restore'),
       'global_security': t('الأمان الشامل', 'Global security'),
       'financial_correctness': t('الدقة المالية', 'Financial correctness'),
+    };
+    final queueNames = <String, String>{
+      'customer_push': t('إشعارات العملاء', 'Customer notifications'),
+      'receipt_print': t('طابور طباعة الإيصالات', 'Receipt print queue'),
+      'document_expiry': t('تنبيهات المستندات', 'Document expiry alerts'),
+      'marketing_campaigns': t('طابور الحملات العام', 'Global campaign queue'),
     };
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -323,6 +383,31 @@ class _OwnerSystemHealthScreenState extends State<OwnerSystemHealthScreen> {
                 (other[entry.key] is Map) ? other[entry.key]['state'] : null,
               ),
             ),
+        ]),
+        section(t('أخطاء المزامنة والطوابير', 'Sync failures and queues'), [
+          Text(
+            t(
+              'يعرض السجلات المسجلة فقط؛ لا يثبت خلو الخدمات من الأعطال.',
+              'Shows recorded queue rows only; it does not prove services are healthy.',
+            ),
+          ),
+          for (final entry in queueNames.entries) ...[
+            field(entry.value, status((queues[entry.key] as Map)['state'])),
+            for (final count in (queues[entry.key] as Map).entries.where(
+              (value) => value.key.endsWith('_count'),
+            ))
+              field('${entry.value} · ${count.key}', count.value),
+          ],
+          field(
+            t('محاولات دخول فاشلة', 'Failed sign-in attempts'),
+            status((queueEvidence['auth_access_attempts'] as Map)['state']),
+          ),
+          Text(
+            t(
+              'سجلات Auth المُدارة غير موصولة بهذه اللوحة؛ لا نعرض عددًا تخمينيًا.',
+              'Managed Auth logs are not connected to this panel; no count is guessed.',
+            ),
+          ),
         ]),
       ],
     );

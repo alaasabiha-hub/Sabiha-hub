@@ -7,6 +7,8 @@ import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'pdf_font_assets.dart';
+
 const _navy = Color(0xff071a36), _royal = Color(0xff174b83);
 String _money(dynamic v) => v == null ? '—' : (v as num).toStringAsFixed(2);
 List<Map<String, dynamic>> _rows(dynamic v) =>
@@ -772,7 +774,7 @@ Future<Uint8List> buildPaymentAnalyticsPdf(
   final font = pw.Font.ttf(fontBytes.buffer.asByteData());
   final doc = pw.Document(title: 'Sabiha payment analytics');
   String t(String a, String e) => arabic ? a : e;
-  final latin = pw.Font.helvetica();
+  final latin = await loadSabihaLatinPdfFont();
   pw.Widget line(String text, {bool? rtl}) {
     final isRtl = rtl ?? arabic;
     return pw.Container(

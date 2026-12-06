@@ -7,6 +7,12 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'invoices.dart' show matchesInitialAuthReplay;
 import 'workflow.dart' show newOrderRequestId;
 
+bool ownerTaxAuthEventChangesIdentity({
+  required AuthChangeEvent event,
+  required String? capturedUserId,
+  required String? nextUserId,
+}) => event == AuthChangeEvent.signedOut || nextUserId != capturedUserId;
+
 abstract class OwnerTaxGateway {
   bool get current;
   Stream<void> get changes;
@@ -20,11 +26,19 @@ class SupabaseOwnerTaxGateway implements OwnerTaxGateway {
   @override
   bool get current =>
       session != null &&
-      client.auth.currentSession?.accessToken == session!.accessToken &&
+      client.auth.currentSession != null &&
       client.auth.currentUser?.id == session!.user.id;
   @override
   Stream<void> get changes => client.auth.onAuthStateChange
-      .where((event) => !matchesInitialAuthReplay(event, session))
+      .where(
+        (event) =>
+            !matchesInitialAuthReplay(event, session) &&
+            ownerTaxAuthEventChangesIdentity(
+              event: event.event,
+              capturedUserId: session?.user.id,
+              nextUserId: event.session?.user.id,
+            ),
+      )
       .map((_) {});
   @override
   Future<Map<String, dynamic>> call(
@@ -34,6 +48,8 @@ class SupabaseOwnerTaxGateway implements OwnerTaxGateway {
     if (!current ||
         !const {
           'get_owner_tax_invoice_settings',
+          'get_owner_tax_registration_status',
+          'save_owner_tax_registration_status',
           'propose_owner_tax_classification',
           'review_owner_tax_classification',
           'pause_owner_tax_classification',
@@ -64,6 +80,41 @@ String _taxMode(BuildContext context, String? mode) {
     'exempt' => ar ? 'معفى بتصنيف موثّق' : 'Documented exemption',
     'non_taxable' => ar ? 'غير خاضع بتصنيف موثّق' : 'Documented non-taxable',
     _ => ar ? 'غير مهيأ' : 'Not configured',
+  };
+}
+
+String _registrationStatus(BuildContext context, String? status) {
+  final ar = Localizations.localeOf(context).languageCode == 'ar';
+  return switch (status) {
+    'registered' => ar ? 'مسجل (إقرار المالك)' : 'Registered (owner attested)',
+    'not_registered' =>
+      ar ? 'غير مسجل (إقرار المالك)' : 'Not registered (owner attested)',
+    _ => ar ? 'غير مؤكدة' : 'Unconfirmed',
+  };
+}
+
+String _etaSubtypeLabel(BuildContext context, String code) {
+  final ar = Localizations.localeOf(context).languageCode == 'ar';
+  return switch (code) {
+    'V003' =>
+      ar ? 'V003 · سلعة أو خدمة معفاة' : 'V003 · Exempted good or service',
+    'V004' =>
+      ar
+          ? 'V004 · سلعة أو خدمة غير خاضعة'
+          : 'V004 · Non-taxable good or service',
+    'V005' => ar ? 'V005 · إعفاء دبلوماسي' : 'V005 · Diplomatic exemption',
+    'V006' =>
+      ar
+          ? 'V006 · إعفاء دفاع وأمن قومي'
+          : 'V006 · Defence and national security exemption',
+    'V007' => ar ? 'V007 · إعفاء اتفاقيات' : 'V007 · Agreements exemption',
+    'V008' =>
+      ar
+          ? 'V008 · إعفاء خاص أو سبب آخر'
+          : 'V008 · Special exemption or other reason',
+    'V009' => ar ? 'V009 · مبيعات سلعة عامة' : 'V009 · General item sales',
+    'V010' => ar ? 'V010 · نسب أخرى' : 'V010 · Other rates',
+    _ => code,
   };
 }
 
@@ -164,6 +215,17 @@ class _OwnerTaxInvoiceSettingsScreenState
           result['notice_version'] != 'tax-review-v1') {
         throw StateError('Invalid owner tax context');
       }
+      final registration = await widget.gateway.call(
+        'get_owner_tax_registration_status',
+        {'p_branch': widget.branch},
+      );
+      if (registration['owner_only'] != true ||
+          registration['eta_submission_enabled'] != false ||
+          registration['issuance_unlocked'] != false ||
+          registration['legally_verified_by_software'] != false) {
+        throw StateError('Invalid owner tax registration context');
+      }
+      result['registration'] = registration;
       final items = List<Map<String, dynamic>>.from(result['items'] as List);
       data = result;
       rows = more ? [...rows, ...items] : items;
@@ -244,6 +306,14 @@ class _OwnerTaxInvoiceSettingsScreenState
           result['version'] == (params['p_expected_version'] as int) + 1 &&
               result['requires_item_review'] == true &&
               result['changes_existing_invoices'] == false,
+        'save_owner_tax_registration_status' =>
+          result['version'] == (params['p_expected_version'] as int) + 1 &&
+              result['registration_status'] ==
+                  params['p_registration_status'] &&
+              result['owner_attested'] == true &&
+              result['legally_verified_by_software'] == false &&
+              result['eta_submission_enabled'] == false &&
+              result['issuance_unlocked'] == false,
         _ => false,
       };
       if (!valid) throw StateError('Unverified tax command receipt');
@@ -358,10 +428,27 @@ class _OwnerTaxInvoiceSettingsScreenState
     });
   }
 
+  Future<void> registrationStatus() async {
+    if (!editable) return;
+    final old = Map<String, dynamic>.from(
+      (data?['registration'] as Map?) ?? const <String, dynamic>{},
+    );
+    final selected = await modal<Map<String, dynamic>>(
+      _TaxRegistrationStatusDialog(initial: old),
+    );
+    if (!active || selected == null) return;
+    await command('save_owner_tax_registration_status', {
+      'p_expected_version': old['version'] ?? 0,
+      'p_registration_status': selected['status'],
+      'p_reason': selected['reason'],
+      'p_owner_acknowledged': true,
+    });
+  }
+
   @override
   Widget build(BuildContext context) => Scaffold(
     appBar: AppBar(
-      title: Text(t('إعدادات الضرائب والفواتير', 'Tax & Invoice Settings')),
+      title: Text(t('إعدادات الفواتير والضرائب', 'Invoices & Tax Settings')),
     ),
     body: invalid || !widget.gateway.current
         ? Center(
@@ -397,6 +484,64 @@ class _OwnerTaxInvoiceSettingsScreenState
                     'Reviewed tax applies to new point-of-sale invoices for registered customers; earlier invoices are not recalculated.',
                   ),
                 ),
+              Card(
+                key: const ValueKey('owner-tax-required-inputs'),
+                color: const Color(0xfffff4db),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Text(
+                    t(
+                      'قبل إصدار الفاتورة: يلزم تحديد المعاملة والنسبة لكل خدمة أو منتج، واختيار رمز VAT T1 من القائمة المتاحة، وإدخال الأساس القانوني ومرجع مستند الإثبات، ثم مراجعة واعتماد المالك بعد الرجوع للمختص الضريبي. هذه الشاشة لا تتحقق من صحة الرأي القانوني ولا ترسل بيانات إلى مصلحة الضرائب. لا تُفعّل أي معاملة ضريبية تلقائيًا.',
+                      'Before invoice issuance: each service or product needs an explicit tax treatment and rate, a VAT T1 subtype from the available list, a legal basis and evidence reference, followed by owner review after consulting the responsible tax specialist. This screen does not validate legal correctness or submit data to the ETA. No treatment is activated automatically.',
+                    ),
+                  ),
+                ),
+              ),
+              Card(
+                key: const ValueKey('owner-tax-registration-status'),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        t(
+                          'حالة التسجيل الضريبي للمنشأة',
+                          'Business tax registration status',
+                        ),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        t(
+                          'الحالة الحالية: ${_registrationStatus(context, (data?['registration'] as Map?)?['registration_status'] as String?)}',
+                          'Current status: ${_registrationStatus(context, (data?['registration'] as Map?)?['registration_status'] as String?)}',
+                        ),
+                      ),
+                      if ((data?['registration'] as Map?)?['vat_effective_at']
+                          is String)
+                        Text(
+                          t(
+                            'سريان الإقرار من: ${(data!['registration'] as Map)['vat_effective_at']}',
+                            'Attestation effective from: ${(data!['registration'] as Map)['vat_effective_at']}',
+                          ),
+                          key: const ValueKey('owner-vat-effective-at'),
+                        ),
+                      Text(
+                        t(
+                          'هذا إقرار للمالك ولا يتحقق التطبيق من المستندات. حالة «غير مسجل» تعني عدم احتساب VAT وعدم ادعاء الإعفاء؛ وحالة «مسجل» تتطلب تصنيفًا ضريبيًا معتمدًا لكل بند قبل المعاملة الجديدة. يؤثر التغيير على المعاملات اللاحقة فقط، وتبقى الفواتير السابقة كما صدرت. إعداد ETA مستقل ولا يمنع إيصال البيع العادي.',
+                          'This is an owner attestation; the app does not verify documents. “Not registered” means VAT is not charged and no exemption is claimed; “registered” requires an approved tax classification for every item before a new transaction. Changes apply to later transactions only; earlier invoices remain unchanged. ETA setup is separate and does not block ordinary sales receipts.',
+                        ),
+                      ),
+                      OutlinedButton(
+                        onPressed: editable ? registrationStatus : null,
+                        child: Text(
+                          t('تحديث حالة التسجيل', 'Update registration status'),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
               if (busy) const LinearProgressIndicator(),
               if (error != null) Text(error!),
               if (pending != null)
@@ -456,6 +601,36 @@ class _OwnerTaxInvoiceSettingsScreenState
                             'تعديل طريقة الأسعار الافتراضية لهذا الفرع',
                             'Change this branch’s default price method',
                           ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Card(
+                key: const ValueKey('owner-tax-eta-integration-status'),
+                child: Padding(
+                  padding: const EdgeInsets.all(14),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      Text(
+                        t(
+                          'الربط الإلكتروني مع ETA',
+                          'ETA electronic submission',
+                        ),
+                        style: Theme.of(context).textTheme.titleMedium,
+                      ),
+                      Text(
+                        t(
+                          'الحالة الحالية: ${data?['eta_submission_enabled'] == true ? 'مفعّل' : 'غير مفعّل'}',
+                          'Current status: ${data?['eta_submission_enabled'] == true ? 'Enabled' : 'Disabled'}',
+                        ),
+                      ),
+                      Text(
+                        t(
+                          'هذا مسار إرسال مستقل وغير مفعّل في QA. لا تغيّر حالة التسجيل أو تصنيفات البنود حالة الربط، ولا يُعد إقرار التسجيل أو اعتماد التصنيف إرسالًا أو موافقة من ETA. عدم إعداد الربط لا يمنع البيع النقدي وإيصال البيع العادي، وهذه الشاشة لا ترسل مستندات إلى مصلحة الضرائب.',
+                          'This is a separate submission pathway and is disabled in QA. Registration status and item classifications do not change its state; owner attestations and reviewed classifications are not an ETA submission or approval. Missing ETA setup does not block cash sales or ordinary receipts, and this screen does not send documents to ETA.',
                         ),
                       ),
                     ],
@@ -701,7 +876,10 @@ class _TaxClassificationDialogState extends State<_TaxClassificationDialog> {
               ),
               items: [
                 for (final c in codes)
-                  DropdownMenuItem(value: c, child: Text(c)),
+                  DropdownMenuItem(
+                    value: c,
+                    child: Text(_etaSubtypeLabel(context, c)),
+                  ),
               ],
               onChanged: (v) => setState(() => subtype = v),
             ),
@@ -828,6 +1006,118 @@ class _TaxReviewDialogState extends State<_TaxReviewDialog> {
   );
 }
 
+class _TaxRegistrationStatusDialog extends StatefulWidget {
+  const _TaxRegistrationStatusDialog({required this.initial});
+  final Map<String, dynamic> initial;
+  @override
+  State<_TaxRegistrationStatusDialog> createState() =>
+      _TaxRegistrationStatusDialogState();
+}
+
+class _TaxRegistrationStatusDialogState
+    extends State<_TaxRegistrationStatusDialog> {
+  late String? status = switch (widget.initial['registration_status']) {
+    'registered' => 'registered',
+    'not_registered' => 'not_registered',
+    _ => null,
+  };
+  final reason = TextEditingController();
+  bool acknowledged = false;
+  String? error;
+  String t(String a, String e) =>
+      Localizations.localeOf(context).languageCode == 'ar' ? a : e;
+  @override
+  void dispose() {
+    reason.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    if (status == null || reason.text.trim().length < 5 || !acknowledged) {
+      setState(
+        () => error = t(
+          'اختر الحالة، اكتب سبب التغيير، وأكد أن الإقرار مسؤوليتك.',
+          'Choose a status, enter a reason, and confirm that this is your attestation.',
+        ),
+      );
+      return;
+    }
+    Navigator.pop(context, {'status': status, 'reason': reason.text.trim()});
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(t('حالة التسجيل الضريبي', 'Tax registration status')),
+    content: SingleChildScrollView(
+      child: SizedBox(
+        width: 440,
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Text(
+              t(
+                'هذا إقرار للمالك ولا يتحقق التطبيق من المستندات. عند اختيار «غير مسجل» لن تُحتسب VAT ولا يُدّعى الإعفاء؛ وعند اختيار «مسجل» يلزم تصنيف معتمد لكل بند قبل احتساب الضريبة. راجع المختص قبل الاختيار. يسري التغيير على المعاملات الجديدة فقط؛ ETA مسار مستقل ولا يلزم لإيصال البيع العادي.',
+                'This is an owner attestation; the app does not verify documents. “Not registered” means VAT is not charged and no exemption is claimed; “registered” requires an approved classification for each item before VAT is calculated. Consult a specialist before selecting a status. Changes apply to new transactions only; ETA is separate and not required for an ordinary sales receipt.',
+              ),
+            ),
+            const SizedBox(height: 12),
+            DropdownButtonFormField<String>(
+              isExpanded: true,
+              initialValue: status,
+              decoration: InputDecoration(
+                labelText: t('اختر الحالة', 'Select status'),
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: 'registered',
+                  child: Text(t('مسجل ضريبيًا', 'Tax registered')),
+                ),
+                DropdownMenuItem(
+                  value: 'not_registered',
+                  child: Text(t('غير مسجل ضريبيًا', 'Not tax registered')),
+                ),
+              ],
+              onChanged: (v) => setState(() => status = v),
+            ),
+            TextField(
+              controller: reason,
+              maxLength: 500,
+              decoration: InputDecoration(
+                labelText: t(
+                  'سبب التغيير / مرجع المستند',
+                  'Reason / document reference',
+                ),
+              ),
+            ),
+            CheckboxListTile(
+              contentPadding: EdgeInsets.zero,
+              value: acknowledged,
+              onChanged: (v) => setState(() => acknowledged = v == true),
+              title: Text(
+                t(
+                  'أقر أن هذه الحالة صحيحة ومسؤوليتي التحقق منها.',
+                  'I attest this status is accurate and I am responsible for verifying it.',
+                ),
+              ),
+            ),
+            if (error != null) Text(error!),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(t('إلغاء', 'Cancel')),
+      ),
+      FilledButton(
+        onPressed: submit,
+        child: Text(t('حفظ الإقرار', 'Save attestation')),
+      ),
+    ],
+  );
+}
+
 class _TaxDefaultsDialog extends StatefulWidget {
   const _TaxDefaultsDialog({this.initial});
   final Map<String, dynamic>? initial;
@@ -906,12 +1196,12 @@ class _TaxDefaultsDialogState extends State<_TaxDefaultsDialog> {
             DropdownButtonFormField<String>(
               isExpanded: true,
               initialValue: mode,
-                decoration: InputDecoration(
-                  labelText: t(
-                    'الأسعار شاملة أم غير شاملة لضريبة القيمة المضافة؟',
-                    'Are entered prices tax inclusive or tax exclusive?',
-                  ),
+              decoration: InputDecoration(
+                labelText: t(
+                  'الأسعار شاملة أم غير شاملة لضريبة القيمة المضافة؟',
+                  'Are entered prices tax inclusive or tax exclusive?',
                 ),
+              ),
               items: [
                 for (final m in ['exclusive', 'inclusive'])
                   DropdownMenuItem(value: m, child: Text(_taxMode(context, m))),
@@ -995,7 +1285,7 @@ class _OwnerTaxInvoiceSettingsEntryState
           return Scaffold(
             appBar: AppBar(
               title: Text(
-                ar ? 'إعدادات الضرائب والفواتير' : 'Tax & Invoice Settings',
+                ar ? 'إعدادات الفواتير والضرائب' : 'Invoices & Tax Settings',
               ),
             ),
             body: Center(

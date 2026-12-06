@@ -5,6 +5,29 @@ import 'dart:async';
 
 enum CustomerSessionStatus { authorized, signedOut, notCustomer, unavailable }
 
+/// Auth provisioning creates a customer row for every Auth user, including
+/// prepared or inactive employees. Any staff profile therefore takes
+/// precedence over the customer row when choosing an application surface.
+bool customerAccountHasStaffProfile(Map<String, dynamic>? staffProfile) =>
+    staffProfile != null;
+
+/// Keeps a signup/confirmation flow attached to the Auth identity it started
+/// for. Comparing the email alone is not enough because sessions can change
+/// while an OTP request is in flight.
+bool customerAuthIntentMatches({
+  required String? expectedUserId,
+  required String? returnedUserId,
+  required String? expectedEmail,
+  required String? returnedEmail,
+}) {
+  final expectedAddress = expectedEmail?.trim().toLowerCase();
+  final returnedAddress = returnedEmail?.trim().toLowerCase();
+  if (returnedUserId == null || returnedUserId.isEmpty) return false;
+  if (expectedUserId != null && expectedUserId != returnedUserId) return false;
+  if (expectedAddress == null || expectedAddress.isEmpty) return false;
+  return returnedAddress != null && returnedAddress == expectedAddress;
+}
+
 class CustomerSessionCheck {
   final CustomerSessionStatus status;
   final String? userId;
@@ -41,6 +64,9 @@ class SupabaseCustomerSessionGateway implements CustomerSessionGateway {
       if (user == null || user.id != session.user.id) {
         return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
       }
+      if (client.auth.currentUser?.id != user.id) {
+        return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
+      }
 
       final staff = await client
           .from('staff_profiles')
@@ -48,18 +74,48 @@ class SupabaseCustomerSessionGateway implements CustomerSessionGateway {
           .eq('user_id', user.id)
           .maybeSingle()
           .timeout(const Duration(seconds: 8));
-      if (staff?['is_active'] == true) {
-        return const CustomerSessionCheck(CustomerSessionStatus.notCustomer);
+      if (client.auth.currentUser?.id != user.id) {
+        return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
+      }
+      if (customerAccountHasStaffProfile(staff)) {
+        return CustomerSessionCheck(
+          CustomerSessionStatus.notCustomer,
+          userId: user.id,
+        );
       }
 
-      final customer = await client
+      var customer = await client
           .from('customers')
           .select('id')
           .eq('id', user.id)
           .maybeSingle()
           .timeout(const Duration(seconds: 8));
+      if (client.auth.currentUser?.id != user.id) {
+        return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
+      }
+      if (customer == null) {
+        // A single empty read can occur while an Auth refresh and a replicated
+        // profile read overlap. Retry only this miss; network errors still map
+        // to `unavailable` and never become a profile denial.
+        await Future<void>.delayed(const Duration(milliseconds: 300));
+        if (client.auth.currentUser?.id != user.id) {
+          return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
+        }
+        customer = await client
+            .from('customers')
+            .select('id')
+            .eq('id', user.id)
+            .maybeSingle()
+            .timeout(const Duration(seconds: 8));
+        if (client.auth.currentUser?.id != user.id) {
+          return const CustomerSessionCheck(CustomerSessionStatus.signedOut);
+        }
+      }
       if (customer == null || customer['id'] != user.id) {
-        return const CustomerSessionCheck(CustomerSessionStatus.notCustomer);
+        return CustomerSessionCheck(
+          CustomerSessionStatus.notCustomer,
+          userId: user.id,
+        );
       }
       return CustomerSessionCheck(
         CustomerSessionStatus.authorized,
@@ -103,12 +159,13 @@ class _CustomerSessionGuardState extends State<CustomerSessionGuard>
     with WidgetsBindingObserver {
   late Future<CustomerSessionCheck> _check;
   StreamSubscription<Object?>? _authSubscription;
+  String? _lastAuthorizedUserId;
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _check = widget.gateway.verify();
+    _check = _verify();
     _authSubscription = widget.gateway.changes?.listen((_) {
       if (mounted) _retry();
     });
@@ -128,8 +185,26 @@ class _CustomerSessionGuardState extends State<CustomerSessionGuard>
 
   void _retry() {
     setState(() {
-      _check = widget.gateway.verify();
+      _check = _verify();
     });
+  }
+
+  Future<CustomerSessionCheck> _verify() async {
+    final result = await widget.gateway.verify();
+    if (result.status == CustomerSessionStatus.authorized) {
+      _lastAuthorizedUserId = result.userId;
+      return result;
+    }
+    // A single empty profile read after this same identity was already
+    // authorized can be a stale/replica/RLS response during token refresh.
+    // Keep access closed and offer retry, but do not mislabel the account or
+    // discard its valid Auth session based on that one response.
+    if (result.status == CustomerSessionStatus.notCustomer &&
+        result.userId != null &&
+        result.userId == _lastAuthorizedUserId) {
+      return const CustomerSessionCheck(CustomerSessionStatus.unavailable);
+    }
+    return result;
   }
 
   @override

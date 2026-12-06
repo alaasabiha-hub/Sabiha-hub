@@ -1089,8 +1089,26 @@ class _WalkInState extends State<OfflineWalkInScreen> {
                         ),
                       ),
                     ),
-                  ],
-                ],
+                  ] else
+                    FilledButton(
+                      key: const ValueKey('prepare_walk_in'),
+                      onPressed: null,
+                      child: Text(
+                        t(
+                          'Save this exact preparation',
+                          'حفظ هذا التحضير نفسه',
+                        ),
+                      ),
+                    ),
+                ] else if (staffRole &&
+                    controller.handoffState.registration != null)
+                  FilledButton(
+                    key: const ValueKey('prepare_walk_in'),
+                    onPressed: null,
+                    child: Text(
+                      t('Save this exact preparation', 'حفظ هذا التحضير نفسه'),
+                    ),
+                  ),
               ],
             ],
           ),

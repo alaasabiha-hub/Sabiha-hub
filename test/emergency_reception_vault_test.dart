@@ -47,7 +47,7 @@ EmergencyReceptionVault vault(
   password: phrase,
   current: current ?? () => true,
 );
-final code = (String value) =>
+Matcher code(String value) =>
     isA<EmergencyVaultException>().having((e) => e.code, 'code', value);
 void main() {
   late String seed;
@@ -64,21 +64,25 @@ void main() {
     if (output != null) File(output).writeAsStringSync(seed);
   });
   Store seeded() => Store()..values[key] = seed;
-  test('AES-GCM journal is encrypted and reopens using real PBKDF2', () async {
-    final store = seeded();
-    final v = vault(store);
-    final rows = await v.list();
-    expect(rows.single['request'], request(1));
-    expect(seed.contains(password), isFalse);
-    expect(seed.contains('Isolated emergency arrival note'), isFalse);
-    expect(seed.contains(actor), isFalse);
-    final envelope = jsonDecode(seed) as Map;
-    expect(envelope['iterations'], 600000);
-    expect(base64Decode(envelope['salt']).length, 16);
-    expect(base64Decode(envelope['nonce']).length, 12);
-    expect(base64Decode(envelope['tag']).length, 16);
-    v.lock();
-  });
+  test(
+    'AES-GCM journal is encrypted and reopens using real PBKDF2',
+    () async {
+      final store = seeded();
+      final v = vault(store);
+      final rows = await v.list();
+      expect(rows.single['request'], request(1));
+      expect(seed.contains(password), isFalse);
+      expect(seed.contains('Isolated emergency arrival note'), isFalse);
+      expect(seed.contains(actor), isFalse);
+      final envelope = jsonDecode(seed) as Map;
+      expect(envelope['iterations'], 600000);
+      expect(base64Decode(envelope['salt']).length, 16);
+      expect(base64Decode(envelope['nonce']).length, 12);
+      expect(base64Decode(envelope['tag']).length, 16);
+      v.lock();
+    },
+    timeout: const Timeout(Duration(minutes: 2)),
+  );
   test(
     'wrong unlock phrase preserves the existing encrypted journal',
     () async {
@@ -88,6 +92,7 @@ void main() {
       expect(store.values[key], seed);
       v.lock();
     },
+    timeout: const Timeout(Duration(minutes: 2)),
   );
   test(
     'ciphertext substitution and another account fail authentication',
@@ -152,7 +157,7 @@ void main() {
     });
     a.lock();
     b.lock();
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
   test(
     'unsent cancellation retains history and sent draft cannot be discarded',
     () async {

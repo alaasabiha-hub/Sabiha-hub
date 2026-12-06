@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'api_retry_backoff.dart';
 import 'invoices.dart' show matchesInitialAuthReplay;
 
 bool isAppInboxChangedHint(Map<String, dynamic> envelope) {
@@ -120,16 +121,19 @@ class AppInboxLiveController extends ChangeNotifier {
   AppInboxLiveController({
     required this.transport,
     this.debounce = const Duration(milliseconds: 150),
-    this.fallback = const Duration(seconds: 20),
+    this.fallback = const Duration(minutes: 2),
     this.readTimeout = const Duration(seconds: 15),
-  });
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now;
   final AppInboxLiveTransport transport;
   final Duration debounce, fallback, readTimeout;
+  final DateTime Function() _now;
   int unread = 0;
   bool known = false, failed = false, busy = false, invalid = false;
   bool _visible = false, _foreground = true, _dirty = true, _disposed = false;
   int _epoch = 0, _activity = 0;
-  Timer? _debounce, _poll;
+  Timer? _debounce, _poll, _retryTimer;
+  final ApiRetryBackoff _backoff = ApiRetryBackoff();
   bool get active => !_disposed && !invalid && _visible && _foreground;
   void changed() {
     if (!_disposed) notifyListeners();
@@ -145,6 +149,8 @@ class AppInboxLiveController extends ChangeNotifier {
     if (!active) {
       _poll?.cancel();
       _poll = null;
+      _retryTimer?.cancel();
+      _retryTimer = null;
       _debounce?.cancel();
       _debounce = null;
       unawaited(transport.unsubscribe());
@@ -166,6 +172,11 @@ class AppInboxLiveController extends ChangeNotifier {
     if (_disposed || invalid) return;
     _dirty = true;
     if (!active || busy) return;
+    final now = _now();
+    if (!_backoff.canAttempt(now)) {
+      _scheduleRetry(_backoff.remaining(now));
+      return;
+    }
     if (immediate) {
       _debounce?.cancel();
       _debounce = null;
@@ -197,6 +208,9 @@ class AppInboxLiveController extends ChangeNotifier {
       if (value < 0) throw StateError('Invalid count');
       unread = value;
       known = true;
+      _backoff.reset();
+      _retryTimer?.cancel();
+      _retryTimer = null;
     } catch (_) {
       if (!_disposed &&
           !invalid &&
@@ -206,6 +220,7 @@ class AppInboxLiveController extends ChangeNotifier {
         unread = 0;
         known = false;
         failed = true;
+        _scheduleRetry(_backoff.recordFailure(_now()));
       }
     } finally {
       if (!_disposed && epoch == _epoch) {
@@ -214,6 +229,15 @@ class AppInboxLiveController extends ChangeNotifier {
         if (_dirty && active) hint();
       }
     }
+  }
+
+  void _scheduleRetry(Duration delay) {
+    if (_retryTimer?.isActive == true) return;
+    if (!active) return;
+    _retryTimer = Timer(delay, () {
+      _retryTimer = null;
+      hint(immediate: true);
+    });
   }
 
   Future<void> reauthenticate() async {
@@ -250,6 +274,7 @@ class AppInboxLiveController extends ChangeNotifier {
     busy = false;
     _dirty = false;
     _poll?.cancel();
+    _retryTimer?.cancel();
     _debounce?.cancel();
     unawaited(transport.unsubscribe());
     changed();
@@ -260,6 +285,7 @@ class AppInboxLiveController extends ChangeNotifier {
     _disposed = true;
     _epoch++;
     _poll?.cancel();
+    _retryTimer?.cancel();
     _debounce?.cancel();
     unawaited(transport.unsubscribe());
     super.dispose();

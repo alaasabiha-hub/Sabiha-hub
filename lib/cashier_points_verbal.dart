@@ -1,9 +1,13 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'cashier_invoice_draft.dart' show CashierCartGateway;
+import 'cashier_invoice_draft.dart' show CashierPointsSupervisorGateway;
+import 'vehicle_inspections.dart' show SignatureCaptureDialog;
 import 'workflow.dart' show newOrderRequestId;
 
 /// A server-funded, draft-bound approval. It is never a payment confirmation.
@@ -30,13 +34,18 @@ class CashierPointsVerbalPanel extends StatefulWidget {
 
 class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
   final points = TextEditingController(), evidence = TextEditingController();
+  final managerPin = TextEditingController();
   Map<String, dynamic>? data, hold, approved, command;
+  List<Map<String, dynamic>> approvers = const [];
+  Uint8List? customerSignature;
   String? policy, document, method, error;
-  bool busy = false, identityChecked = false, verbalChecked = false;
+  String? managerWorker;
+  bool busy = false, identityChecked = false, customerAccepted = false;
   bool invalid = false;
   StreamSubscription<void>? changes;
   int epoch = 0;
   String? seal;
+  String? sealRequestForHold, managerApprovalRequest;
   final sealRequest = newOrderRequestId();
   bool get current => mounted && !invalid && widget.gateway.current;
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
@@ -65,6 +74,7 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
     changes?.cancel();
     points.dispose();
     evidence.dispose();
+    managerPin.dispose();
     super.dispose();
   }
 
@@ -85,6 +95,14 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
           }
         }
       });
+      final supervisor = widget.gateway is CashierPointsSupervisorGateway
+          ? widget.gateway as CashierPointsSupervisorGateway
+          : null;
+      final candidates = supervisor == null
+          ? <Map<String, dynamic>>[]
+          : await supervisor.loyaltyApprovers(widget.branch);
+      if (!current || generation != epoch) return;
+      approvers = candidates;
       widget.onApproval(approved);
       widget.onSelectionPending(hold != null && approved == null);
     } catch (e) {
@@ -160,19 +178,33 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
         } else if (kind == 'approve') {
           if (hold == null ||
               !identityChecked ||
-              !verbalChecked ||
+              !customerAccepted ||
+              customerSignature == null ||
               document == null ||
               method == null ||
-              evidence.text.trim().length < 10) {
+              evidence.text.trim().length < 10 ||
+              managerWorker == null ||
+              !RegExp(r'^\d{6}$').hasMatch(managerPin.text)) {
             throw const FormatException(
-              'Independent identity and explicit assent required',
+              'Independent identity, signed acceptance and a separate manager approval are required',
             );
+          }
+          if (widget.gateway is! CashierPointsSupervisorGateway) {
+            throw const FormatException(
+              'Authorized manager approval unavailable',
+            );
+          }
+          sealRequestForHold ??= newOrderRequestId();
+          managerApprovalRequest ??= newOrderRequestId();
+          final notice = hold![ar ? 'signed_notice_ar' : 'signed_notice_en'];
+          if (notice is! String || notice.isEmpty) {
+            throw const FormatException('Exact signed terms are unavailable');
           }
           command = {
             'kind': kind,
-            'name': 'confirm_cashier_mixed_points_verbal',
+            'name': 'submit_cashier_mixed_points_signed_consent',
             'params': {
-              'p_request': newOrderRequestId(),
+              'p_request': sealRequestForHold,
               'p_branch': widget.branch,
               'p_reservation': hold!['reservation_id'],
               'p_fingerprint': hold!['fingerprint'],
@@ -180,8 +212,12 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
               'p_identity_invoice': document,
               'p_evidence_note': evidence.text.trim(),
               'p_language': ar ? 'ar' : 'en',
-              'p_notice': hold![ar ? 'verbal_notice_ar' : 'verbal_notice_en'],
-              'p_confirmed': true,
+              'p_notice': notice,
+              'p_customer_accepts': true,
+              'p_signature_base64': base64Encode(customerSignature!),
+              'manager_worker_id': managerWorker,
+              'manager_pin': managerPin.text,
+              'approval_request_id': managerApprovalRequest,
             },
           };
         } else if (kind == 'release') {
@@ -199,10 +235,42 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
       }
       final pending = command!;
       widget.onSelectionPending(true);
-      final result = await widget.gateway.call(
-        pending['name'] as String,
-        Map<String, dynamic>.from(pending['params'] as Map),
-      );
+      late final Map<String, dynamic> result;
+      final pendingParams = Map<String, dynamic>.from(pending['params'] as Map);
+      if (pending['kind'] == 'approve') {
+        final signed = await widget.gateway.call(
+          'submit_cashier_mixed_points_signed_consent',
+          {
+            for (final entry in pendingParams.entries)
+              if (!const {
+                'manager_worker_id',
+                'manager_pin',
+                'approval_request_id',
+              }.contains(entry.key))
+                entry.key: entry.value,
+          },
+        );
+        if (!current ||
+            signed['signed'] != true ||
+            signed['payment_confirmed'] != false ||
+            signed['awaiting_independent_approval'] != true ||
+            signed['consent_id'] != pendingParams['p_request']) {
+          throw const FormatException('Unverified signed consent');
+        }
+        final supervisor = widget.gateway as CashierPointsSupervisorGateway;
+        result = await supervisor.approveLoyaltyRedemption({
+          'request_id': pendingParams['approval_request_id'],
+          'consent_id': pendingParams['p_request'],
+          'manager_worker_id': pendingParams['manager_worker_id'],
+          'pin': pendingParams['manager_pin'],
+          'branch_id': widget.branch,
+        });
+      } else {
+        result = await widget.gateway.call(
+          pending['name'] as String,
+          pendingParams,
+        );
+      }
       if (!current || generation != epoch) return;
       if (pending['kind'] == 'reserve') {
         if (result['balance_reserved'] != true ||
@@ -211,23 +279,29 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
                 (pending['params'] as Map)['p_request'] ||
             result['fingerprint'] is! String ||
             result['quote'] is! Map ||
-            result['verbal_notice_ar'] is! String ||
-            result['verbal_notice_en'] is! String) {
+            result['signed_notice_ar'] is! String ||
+            result['signed_notice_en'] is! String) {
           throw const FormatException('Unverified hold');
         }
         hold = result;
+        sealRequestForHold = null;
+        managerApprovalRequest = null;
         widget.onSelectionPending(true);
       } else if (pending['kind'] == 'approve') {
-        if (result['accepted'] != true ||
+        final params = pendingParams;
+        if (!current ||
+            result['approved'] != true ||
+            result['one_time'] != true ||
             result['payment_confirmed'] != false ||
-            result['approval_method'] != 'cashier_attested_verbal' ||
-            result['consent_id'] != (pending['params'] as Map)['p_request']) {
-          throw const FormatException('Unverified verbal approval');
+            result['consent_id'] != params['p_request']) {
+          throw const FormatException('Unverified independent approval');
         }
         approved = {
           'reservation_id': hold!['reservation_id'],
-          'consent_id': result['consent_id'],
+          'consent_id': params['p_request'],
+          'approval_id': result['approval_id'],
         };
+        managerPin.clear();
         widget.onApproval(Map.unmodifiable(approved!));
         widget.onSelectionPending(false);
       } else {
@@ -235,6 +309,12 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
           throw const FormatException('Unverified release');
         }
         hold = approved = null;
+        customerSignature = null;
+        customerAccepted = false;
+        identityChecked = false;
+        document = method = managerWorker = null;
+        managerPin.clear();
+        sealRequestForHold = managerApprovalRequest = null;
         widget.onApproval(null);
         widget.onSelectionPending(false);
       }
@@ -245,7 +325,11 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
           'لم يكتمل التأكيد. راجع الهوية والسياسة والرصيد. عند انقطاع الاتصال أعد محاولة نفس الطلب.',
           'Confirmation did not complete. Check identity, policy and points. After a connection failure retry the same request.',
         );
-        if (e is PostgrestException || e is FormatException) command = null;
+        if (e is PostgrestException ||
+            e is FormatException ||
+            e is StateError) {
+          command = null;
+        }
         widget.onSelectionPending(
           command != null || hold != null && approved == null,
         );
@@ -256,6 +340,31 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
         widget.onBusy(false);
       }
     }
+  }
+
+  Future<void> captureCustomerSignature() async {
+    if (!current || busy || widget.disabled) return;
+    final value = await showDialog<Uint8List>(
+      context: context,
+      builder: (_) => SignatureCaptureDialog(
+        title: t(
+          'توقيع العميل على استبدال النقاط',
+          'Customer signature for point redemption',
+        ),
+        description: t(
+          'يوقّع العميل بعد عرض عدد النقاط والخصم والإجمالي النهائي. التوقيع يوثق الموافقة على هذه العملية فقط ولا يثبت ملكية الرصيد وحده.',
+          'The customer signs after reviewing the exact points, discount and final amount. This records consent for this transaction only and does not by itself prove balance ownership.',
+        ),
+        clearLabel: t('مسح التوقيع', 'Clear signature'),
+        cancelLabel: t('إلغاء', 'Cancel'),
+        saveLabel: t('حفظ التوقيع', 'Save signature'),
+      ),
+    );
+    if (!current || value == null) return;
+    setState(() {
+      customerSignature = value;
+      customerAccepted = true;
+    });
   }
 
   @override
@@ -282,8 +391,8 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
             ),
             Text(
               t(
-                'الهاتف وحده لا يثبت الهوية. الموافقة شفهية عند الكاشير؛ لا يلزم تطبيق أو رمز.',
-                'A phone alone does not verify identity. Approval is verbal at the cashier; no app or code is required.',
+                'لا يلزم تطبيق أو SMS. الهاتف أو التوقيع وحده لا يثبت ملكية الرصيد؛ يلزم تحقق حضوري واعتماد مدير مخول مستقل.',
+                'No app or SMS is required. A phone number or signature alone does not prove balance ownership; in-person identity review and separate approval by an authorized manager are required.',
               ),
             ),
             if (busy) const LinearProgressIndicator(),
@@ -361,6 +470,18 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
                 style: const TextStyle(
                   fontSize: 22,
                   fontWeight: FontWeight.bold,
+                ),
+              ),
+              Container(
+                key: const ValueKey('points_exact_customer_terms'),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                  color: const Color(0xffeaf2ff),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xffbfd2f0)),
+                ),
+                child: Text(
+                  '${t('النص الذي يراجعه العميل:', 'Terms shown to the customer:')}\n${hold![ar ? 'signed_notice_ar' : 'signed_notice_en']}',
                 ),
               ),
               if (approved == null) ...[
@@ -443,34 +564,96 @@ class _CashierPointsVerbalPanelState extends State<CashierPointsVerbalPanel> {
                   ),
                 ),
                 CheckboxListTile(
-                  key: const ValueKey('points_verbal_checked'),
-                  value: verbalChecked,
+                  key: const ValueKey('points_customer_acceptance'),
+                  value: customerAccepted,
                   onChanged: usable
-                      ? (v) => setState(() => verbalChecked = v == true)
+                      ? (v) => setState(() => customerAccepted = v == true)
                       : null,
                   title: Text(
                     t(
-                      'عرضت النقاط والخصم والإجمالي وحصلت على موافقة العميل الشفهية.',
-                      'I showed the points, discount and total and received the customer’s verbal approval.',
+                      'راجع العميل النص أعلاه ووافق على النقاط والخصم والإجمالي لهذه الفاتورة فقط.',
+                      'The customer reviewed the exact terms above and accepts the points, discount and total for this invoice only.',
                     ),
                   ),
                 ),
+                OutlinedButton.icon(
+                  key: const ValueKey('points_customer_signature'),
+                  onPressed: usable && customerAccepted
+                      ? captureCustomerSignature
+                      : null,
+                  icon: const Icon(Icons.draw_outlined),
+                  label: Text(
+                    customerSignature == null
+                        ? t('تسجيل توقيع العميل', 'Capture customer signature')
+                        : t(
+                            'تم حفظ توقيع العميل',
+                            'Customer signature captured',
+                          ),
+                  ),
+                ),
+                DropdownButtonFormField<String>(
+                  key: const ValueKey('points_independent_manager'),
+                  isExpanded: true,
+                  initialValue: managerWorker,
+                  decoration: InputDecoration(
+                    labelText: t(
+                      'اعتماد منفصل من مدير مخول',
+                      'Separate approval by an authorized manager',
+                    ),
+                  ),
+                  items: [
+                    for (final approver in approvers)
+                      DropdownMenuItem(
+                        value: approver['worker_id'] as String,
+                        child: Text('${approver['full_name']}'),
+                      ),
+                  ],
+                  onChanged: usable && approvers.isNotEmpty
+                      ? (v) => setState(() => managerWorker = v)
+                      : null,
+                ),
+                if (approvers.isEmpty)
+                  Text(
+                    t(
+                      'لا يوجد مدير مخول نشط برمز لهذا الفرع. يضبط المالك الصلاحية والرمز من إدارة الموظفين.',
+                      'No active manager with the required approval permission and PIN is available for this branch. The owner can configure it in staff management.',
+                    ),
+                  ),
+                TextField(
+                  key: const ValueKey('points_manager_pin'),
+                  controller: managerPin,
+                  enabled: usable && managerWorker != null,
+                  keyboardType: TextInputType.number,
+                  obscureText: true,
+                  maxLength: 6,
+                  onChanged: (_) => setState(() {}),
+                  decoration: InputDecoration(
+                    labelText: t('PIN المدير المخول', 'Authorized manager PIN'),
+                  ),
+                ),
                 FilledButton(
-                  onPressed: usable && identityChecked && verbalChecked
+                  key: const ValueKey('points_approve_redemption'),
+                  onPressed:
+                      usable &&
+                          identityChecked &&
+                          customerAccepted &&
+                          customerSignature != null &&
+                          managerWorker != null &&
+                          RegExp(r'^\d{6}$').hasMatch(managerPin.text)
                       ? () => act('approve')
                       : null,
                   child: Text(
                     t(
-                      'تأكيد موافقة العميل الشفهية',
-                      'Confirm customer verbal approval',
+                      'تسجيل الموافقة والتحقق من اعتماد المدير',
+                      'Record consent and verify manager approval',
                     ),
                   ),
                 ),
               ] else
                 Text(
                   t(
-                    'سُجلت الموافقة لهذه الفاتورة فقط. الخصم النهائي للنقاط بعد تأكيد التحصيل.',
-                    'Approval is recorded for this invoice only. Points commit after verified collection.',
+                    'سُجل توقيع العميل واعتماد المدير لهذه العملية فقط. لا تخصم النقاط حتى إصدار الفاتورة والتحصيل المؤكد.',
+                    'Customer signature and manager approval are bound to this transaction only. Points are not committed until invoice issuance and confirmed collection.',
                   ),
                 ),
               OutlinedButton(

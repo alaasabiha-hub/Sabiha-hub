@@ -120,7 +120,8 @@ class Handoff implements OfflineWalkInHandoffStore {
     final state = await read();
     if (source == null) return;
     if (source != reg ||
-        (state.pendingRegistration != null && state.pendingRegistration != reg)) {
+        (state.pendingRegistration != null &&
+            state.pendingRegistration != reg)) {
       throw StateError('Mismatch');
     }
     if (associated != null) return;
@@ -429,7 +430,7 @@ void main() {
             expect(store.value, isNull);
           },
         );
-        await registration.fill(t);
+        await registration.fill(t, arabic: ar);
         await registration.press(t, 'submit_registration');
         final original = store.value!;
         expect(
@@ -563,12 +564,22 @@ void main() {
       expect(api.contexts, [registrationId]);
       expect(api.preparations, isEmpty);
       expect(api.places, isEmpty);
-      expect(
-        t
-            .widget<FilledButton>(find.byKey(const ValueKey('prepare_walk_in')))
-            .onPressed,
-        isNull,
+      final preparation = find.byKey(
+        const ValueKey('prepare_walk_in'),
+        skipOffstage: false,
       );
+      await t.scrollUntilVisible(
+        preparation,
+        120,
+        scrollable: find
+            .descendant(
+              of: find.byType(OfflineWalkInScreen),
+              matching: find.byType(Scrollable),
+            )
+            .first,
+      );
+      await t.pumpAndSettle();
+      expect(t.widget<FilledButton>(preparation).onPressed, isNull);
       expect(h.source, registrationId);
       expect(t.takeException(), isNull);
     },

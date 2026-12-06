@@ -20,6 +20,12 @@ Map<String, dynamic> request() => {
   'p_expected_revision': 0,
   'p_reason': 'Isolated local arrival note',
 };
+Map<String, dynamic> secondRequest() => {
+  ...request(),
+  'p_request': '40000000-0000-4000-8000-000000000002',
+  'p_booking': '30000000-0000-4000-8000-000000000002',
+  'p_reason': 'Second isolated arrival note',
+};
 Map<String, dynamic> candidate() => {
   'request': request(),
   'branch_id': branch,
@@ -43,6 +49,8 @@ class Journal implements EmergencyReceptionJournal {
   bool locked = false;
   Map<String, dynamic> copy(Map<String, dynamic> v) =>
       Map<String, dynamic>.from(jsonDecode(jsonEncode(v)) as Map);
+  Map<String, dynamic> rowFor(String id) =>
+      rows.singleWhere((row) => (row['request'] as Map)['p_request'] == id);
   @override
   Future<List<Map<String, dynamic>>> list() async => rows.map(copy).toList();
   @override
@@ -52,6 +60,15 @@ class Journal implements EmergencyReceptionJournal {
     DateTime? deviceTime,
     String? reference,
   }) async {
+    for (final existing in rows) {
+      if ((existing['request'] as Map)['p_request'] == request['p_request']) {
+        if (jsonEncode(existing['request']) != jsonEncode(request) ||
+            existing['branch_id'] != branch) {
+          throw const EmergencyVaultException('nonce_mismatch');
+        }
+        return copy(existing);
+      }
+    }
     final row = {
       'request': copy(request),
       'branch_id': branch,
@@ -67,10 +84,10 @@ class Journal implements EmergencyReceptionJournal {
 
   @override
   Future<Map<String, dynamic>> beginDispatch(String id) async {
-    rows.single['dispatch_started'] = true;
-    rows.single['state'] = 'uncertain';
+    rowFor(id)['dispatch_started'] = true;
+    rowFor(id)['state'] = 'uncertain';
     events.add('durable_dispatch_fence');
-    return copy(rows.single);
+    return copy(rowFor(id));
   }
 
   @override
@@ -78,15 +95,15 @@ class Journal implements EmergencyReceptionJournal {
     String id, {
     required bool definitive,
   }) async {
-    rows.single['state'] = definitive ? 'conflict' : 'uncertain';
+    rowFor(id)['state'] = definitive ? 'conflict' : 'uncertain';
     events.add('failure');
-    return copy(rows.single);
+    return copy(rowFor(id));
   }
 
   @override
   Future<Map<String, dynamic>> cancelUnsent(String id) async {
-    rows.single['state'] = 'cancelled';
-    return copy(rows.single);
+    rowFor(id)['state'] = 'cancelled';
+    return copy(rowFor(id));
   }
 
   @override
@@ -94,9 +111,9 @@ class Journal implements EmergencyReceptionJournal {
     String id,
     Map<String, dynamic> receipt,
   ) async {
-    rows.single['state'] = 'confirmed';
+    rowFor(id)['state'] = 'confirmed';
     events.add('confirmed');
-    return copy(rows.single);
+    return copy(rowFor(id));
   }
 
   @override
@@ -124,8 +141,11 @@ class Gateway implements EmergencyReceptionGateway {
 
   @override
   Future<Map<String, dynamic>> submit(Map<String, dynamic> request) async {
-    expect(journal.rows.single['dispatch_started'], isTrue);
-    expect(journal.events, contains('durable_dispatch_fence'));
+    if (journal.rowFor(request['p_request'] as String)['dispatch_started'] !=
+            true ||
+        !journal.events.contains('durable_dispatch_fence')) {
+      throw StateError('Dispatch must be durably fenced before submission.');
+    }
     calls.add(Map<String, dynamic>.from(request));
     if (pending != null) return pending!.future;
     if (rejection != null) throw rejection!;
@@ -134,10 +154,10 @@ class Gateway implements EmergencyReceptionGateway {
       throw TimeoutException('Isolated response lost');
     }
     return {
-      'booking_id': booking,
+      'booking_id': request['p_booking'],
       'branch_id': branch,
-      'priority': 'normal',
-      'revision': 1,
+      'priority': request['p_priority'],
+      'revision': (request['p_expected_revision'] as int) + 1,
       'arrived_at': '2026-11-15T10:00:00Z',
     };
   }
@@ -208,6 +228,13 @@ Future<void> sync(
   }
 }
 
+Future<void> syncAll(WidgetTester tester, String lang) async {
+  final button = find.byKey(const ValueKey('emergency-sync-pending-in-order'));
+  await tester.ensureVisible(button);
+  await tester.tap(button);
+  await tester.pumpAndSettle();
+}
+
 void main() {
   for (final lang in ['ar', 'en']) {
     for (final width in [390.0, 1440.0]) {
@@ -249,6 +276,87 @@ void main() {
     expect(gateway.calls[0], gateway.calls[1]);
     expect(journal.rows.single['state'], 'confirmed');
   });
+  testWidgets('returning to foreground safely replays an uncertain draft', (
+    tester,
+  ) async {
+    final journal = Journal();
+    final gateway = Gateway(journal)..lose = true;
+    await mount(tester, gateway, journal);
+    await unlock(tester, 'en');
+    await sync(tester, 'en');
+    expect(journal.rows.single['state'], 'uncertain');
+    expect(gateway.calls, hasLength(1));
+
+    gateway.offline = false;
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+    await tester.pumpAndSettle();
+
+    expect(gateway.calls, hasLength(2));
+    expect(gateway.calls.first, gateway.calls.last);
+    expect(journal.rows.single['state'], 'confirmed');
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'bulk sync replays local drafts serially with frozen request ids',
+    (tester) async {
+      final journal = Journal();
+      await journal.enqueue(
+        request: request(),
+        branch: branch,
+        deviceTime: DateTime.utc(2026, 11, 15, 9),
+        reference: 'SH-BKG-000001',
+      );
+      await journal.enqueue(
+        request: secondRequest(),
+        branch: branch,
+        deviceTime: DateTime.utc(2026, 11, 15, 9, 1),
+        reference: 'SH-BKG-000002',
+      );
+      final gateway = Gateway(journal);
+      await mount(tester, gateway, journal);
+      await unlock(tester, 'en');
+      await syncAll(tester, 'en');
+      expect(gateway.calls.map((e) => e['p_request']).toList(), [
+        nonce,
+        secondRequest()['p_request'],
+      ]);
+      expect(journal.rows.map((e) => e['state']).toSet(), {'confirmed'});
+      expect(
+        journal.events.where((e) => e == 'durable_dispatch_fence').length,
+        2,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'bulk sync stops on first uncertain result and leaves later draft untouched',
+    (tester) async {
+      final journal = Journal();
+      await journal.enqueue(
+        request: request(),
+        branch: branch,
+        deviceTime: DateTime.utc(2026, 11, 15, 9),
+        reference: 'SH-BKG-000001',
+      );
+      await journal.enqueue(
+        request: secondRequest(),
+        branch: branch,
+        deviceTime: DateTime.utc(2026, 11, 15, 9, 1),
+        reference: 'SH-BKG-000002',
+      );
+      final gateway = Gateway(journal)..lose = true;
+      await mount(tester, gateway, journal);
+      await unlock(tester, 'en');
+      await syncAll(tester, 'en');
+      expect(gateway.calls, hasLength(1));
+      expect(journal.rows.first['state'], 'uncertain');
+      expect(journal.rows.last['state'], 'pending');
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets(
     'server conflict preserves the exact draft without private errors',
     (tester) async {

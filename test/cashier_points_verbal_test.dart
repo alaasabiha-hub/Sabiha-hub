@@ -6,10 +6,13 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sabiha_hub/cashier_invoice_draft.dart';
 import 'package:sabiha_hub/cashier_points_verbal.dart';
 
-class PointsGateway implements CashierCartGateway {
+class PointsGateway
+    implements CashierCartGateway, CashierPointsSupervisorGateway {
   bool alive = true, enabled = true, timeoutReserve = false;
+  int rosterCalls = 0;
   final events = StreamController<void>.broadcast();
   final calls = <Map<String, dynamic>>[];
+  final supervisorCalls = <Map<String, dynamic>>[];
   @override
   bool get current => alive;
   @override
@@ -53,20 +56,44 @@ class PointsGateway implements CashierCartGateway {
           'loyalty_payable_reduction': 20,
           'total': 144,
         },
-        'verbal_notice_ar': 'إقرار بالموافقة الشفهية للشروط المحددة',
-        'verbal_notice_en': 'Verbal assent to exact server terms',
+        'signed_notice_ar':
+            'أوافق على النقاط والخصم والإجمالي المحدد لهذه الفاتورة فقط',
+        'signed_notice_en':
+            'I accept the exact points and final total for this invoice only',
       };
     }
-    if (name == 'confirm_cashier_mixed_points_verbal') {
+    if (name == 'submit_cashier_mixed_points_signed_consent') {
       return {
         'consent_id': p['p_request'],
-        'accepted': true,
-        'approval_method': 'cashier_attested_verbal',
+        'signed': true,
+        'awaiting_independent_approval': true,
         'payment_confirmed': false,
       };
     }
     if (name == 'release_cashier_mixed_points') return {'released': true};
     throw StateError(name);
+  }
+
+  @override
+  Future<List<Map<String, dynamic>>> loyaltyApprovers(String branch) async {
+    rosterCalls++;
+    return [
+      {'worker_id': 'other-manager', 'full_name': 'Authorized manager'},
+    ];
+  }
+
+  @override
+  Future<Map<String, dynamic>> approveLoyaltyRedemption(
+    Map<String, dynamic> data,
+  ) async {
+    supervisorCalls.add(Map<String, dynamic>.from(data));
+    return {
+      'approval_id': data['request_id'],
+      'consent_id': data['consent_id'],
+      'approved': true,
+      'one_time': true,
+      'payment_confirmed': false,
+    };
   }
 }
 
@@ -74,7 +101,7 @@ void main() {
   for (final language in ['ar', 'en']) {
     for (final width in [390.0, 1024.0, 1440.0]) {
       testWidgets(
-        'Verbal points $language $width independent identity and approval',
+        'Signed points $language $width needs identity and a different manager',
         (tester) async {
           tester.view.physicalSize = Size(width, 1200);
           tester.view.devicePixelRatio = 1;
@@ -104,6 +131,7 @@ void main() {
             ),
           );
           await tester.pumpAndSettle();
+          expect(g.rosterCalls, 1);
           expect(
             Directionality.of(
               tester.element(find.byType(CashierPointsVerbalPanel)),
@@ -129,10 +157,14 @@ void main() {
           expect(pending, isTrue);
           expect(approval, isNull);
           expect(find.textContaining('144.00'), findsOneWidget);
+          expect(
+            find.byKey(const ValueKey('points_exact_customer_terms')),
+            findsOneWidget,
+          );
           final approve = find.text(
             language == 'ar'
-                ? 'تأكيد موافقة العميل الشفهية'
-                : 'Confirm customer verbal approval',
+                ? 'تسجيل الموافقة والتحقق من اعتماد المدير'
+                : 'Record consent and verify manager approval',
           );
           expect(
             tester
@@ -177,28 +209,86 @@ void main() {
           );
           for (final key in [
             'points_identity_checked',
-            'points_verbal_checked',
+            'points_customer_acceptance',
           ]) {
             final check = find.byKey(ValueKey(key));
             await tester.ensureVisible(check);
             await tester.tap(check);
             await tester.pumpAndSettle();
           }
-          await tester.ensureVisible(approve);
-          await tester.tap(approve);
+          final signatureButton = find.byKey(
+            const ValueKey('points_customer_signature'),
+          );
+          await tester.ensureVisible(signatureButton);
+          await tester.tap(signatureButton);
+          await tester.pumpAndSettle();
+          final canvas = find.byKey(const ValueKey('signature_canvas'));
+          final gesture = await tester.startGesture(tester.getCenter(canvas));
+          await gesture.moveBy(const Offset(40, 0));
+          await tester.pump(const Duration(milliseconds: 100));
+          await gesture.moveBy(const Offset(60, 0));
+          await gesture.up();
+          await tester.pumpAndSettle();
+          await tester.runAsync(() async {
+            await tester.tap(
+              find.text(language == 'ar' ? 'حفظ التوقيع' : 'Save signature'),
+            );
+            await Future<void>.delayed(const Duration(seconds: 1));
+          });
+          await tester.pumpAndSettle();
+          expect(find.byType(AlertDialog), findsNothing);
+          final manager = find.byKey(
+            const ValueKey('points_independent_manager'),
+          );
+          await tester.ensureVisible(manager);
+          await tester.pumpAndSettle();
+          await tester.tap(manager);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('Authorized manager').last);
+          await tester.pumpAndSettle();
+          await tester.enterText(
+            find.byKey(const ValueKey('points_manager_pin')),
+            '654321',
+          );
+          final approveButton = find.byKey(
+            const ValueKey('points_approve_redemption'),
+          );
+          await tester.ensureVisible(approveButton);
+          await tester.pumpAndSettle();
+          expect(
+            tester.widget<FilledButton>(approveButton).onPressed,
+            isNotNull,
+          );
+          await tester.tap(approveButton);
           await tester.pumpAndSettle();
           expect(approval?['consent_id'], isNotNull);
           expect(pending, isFalse);
           final consent =
               g.calls.singleWhere(
-                    (x) => x['name'] == 'confirm_cashier_mixed_points_verbal',
+                    (x) =>
+                        x['name'] ==
+                        'submit_cashier_mixed_points_signed_consent',
                   )['params']
                   as Map;
           expect(
             consent['p_identity_method'],
             'original_service_document_and_vehicle',
           );
-          expect(consent['p_confirmed'], true);
+          expect(consent['p_customer_accepts'], true);
+          expect(consent['p_signature_base64'], isA<String>());
+          expect(
+            (consent['p_signature_base64'] as String).length,
+            greaterThan(100),
+          );
+          expect(
+            g.supervisorCalls.single['manager_worker_id'],
+            'other-manager',
+          );
+          expect(g.supervisorCalls.single['pin'], '654321');
+          expect(
+            g.supervisorCalls.single['consent_id'],
+            approval?['consent_id'],
+          );
           expect(
             consent.keys.any(
               (k) =>
@@ -213,6 +303,11 @@ void main() {
             isEmpty,
           );
           expect(tester.takeException(), isNull);
+          // Blur and unmount the PIN text field before the test binding tears
+          // down its FocusManager; otherwise a queued focus callback can race
+          // teardown after a successful signature/approval flow.
+          await tester.pumpWidget(const SizedBox.shrink());
+          await tester.pump();
         },
       );
     }

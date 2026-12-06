@@ -561,6 +561,10 @@ class CustomerShell extends StatelessWidget {
             ],
           ),
         ),
+        bottomNavigationBar: CustomerBottomNavigationBar(
+          selected: selected,
+          onNavigate: onNavigate,
+        ),
       ),
     ),
   );
@@ -627,78 +631,9 @@ class CustomerShell extends StatelessWidget {
             ],
           ),
         ),
-        bottomNavigationBar: SafeArea(
-          top: false,
-          child: Container(
-            margin: const EdgeInsets.fromLTRB(12, 7, 12, 8),
-            padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
-            decoration: BoxDecoration(
-              gradient: const LinearGradient(
-                colors: [Color(0xff1b3b5f), customerBlack],
-                begin: Alignment.topCenter,
-                end: Alignment.bottomCenter,
-              ),
-              border: Border.all(color: customerBlue),
-              borderRadius: BorderRadius.circular(27),
-            ),
-            child: Row(
-              children: [
-                for (var i = 0; i < 5; i++)
-                  Expanded(
-                    child: Semantics(
-                      selected: i == selected,
-                      button: true,
-                      label: customerText(context, _ar[i], _en[i]),
-                      child: InkWell(
-                        onTap: () => onNavigate(i),
-                        borderRadius: BorderRadius.circular(20),
-                        child: Container(
-                          padding: const EdgeInsets.symmetric(vertical: 8),
-                          decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(20),
-                            border: i == selected
-                                ? Border.all(color: customerGold)
-                                : null,
-                            gradient: i == selected
-                                ? const LinearGradient(
-                                    colors: [
-                                      Color(0xff715100),
-                                      Color(0xff181b1a),
-                                    ],
-                                  )
-                                : null,
-                          ),
-                          child: Column(
-                            mainAxisSize: MainAxisSize.min,
-                            children: [
-                              Icon(
-                                _icons[i],
-                                color: i == selected
-                                    ? customerGold
-                                    : Colors.white,
-                                size: 24,
-                              ),
-                              const SizedBox(height: 4),
-                              Text(
-                                customerText(context, _ar[i], _en[i]),
-                                maxLines: 1,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w700,
-                                  color: i == selected
-                                      ? customerGold
-                                      : Colors.white,
-                                ),
-                              ),
-                            ],
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-              ],
-            ),
-          ),
+        bottomNavigationBar: CustomerBottomNavigationBar(
+          selected: selected,
+          onNavigate: onNavigate,
         ),
       ),
     ),
@@ -712,6 +647,99 @@ class CustomerShell extends StatelessWidget {
   ];
   static const _ar = ['الرئيسية', 'الخدمات', 'حجوزاتي', 'المتجر', 'حسابي'];
   static const _en = ['Home', 'Services', 'Bookings', 'Shop', 'Profile'];
+}
+
+/// Persistent top-level customer navigation shared by web and mobile screens.
+class CustomerBottomNavigationBar extends StatelessWidget {
+  final int selected;
+  final ValueChanged<int> onNavigate;
+
+  const CustomerBottomNavigationBar({
+    super.key,
+    required this.selected,
+    required this.onNavigate,
+  });
+
+  static const _icons = [
+    Icons.home_outlined,
+    Icons.grid_view_outlined,
+    Icons.calendar_month_outlined,
+    Icons.shopping_cart_outlined,
+    Icons.person_outline,
+  ];
+  static const _ar = ['الرئيسية', 'الخدمات', 'حجوزاتي', 'المتجر', 'حسابي'];
+  static const _en = ['Home', 'Services', 'Bookings', 'Shop', 'Profile'];
+
+  @override
+  Widget build(BuildContext context) => SafeArea(
+    top: false,
+    child: Container(
+      key: const ValueKey('customer-bottom-navigation'),
+      margin: const EdgeInsets.fromLTRB(12, 7, 12, 8),
+      padding: const EdgeInsets.symmetric(horizontal: 5, vertical: 4),
+      decoration: BoxDecoration(
+        gradient: const LinearGradient(
+          colors: [Color(0xff1b3b5f), customerBlack],
+          begin: Alignment.topCenter,
+          end: Alignment.bottomCenter,
+        ),
+        border: Border.all(color: customerBlue),
+        borderRadius: BorderRadius.circular(27),
+      ),
+      child: Row(
+        children: [
+          for (var i = 0; i < 5; i++)
+            Expanded(
+              child: Semantics(
+                selected: i == selected,
+                button: true,
+                label: customerText(context, _ar[i], _en[i]),
+                child: InkWell(
+                  key: ValueKey('customer-bottom-navigation-$i'),
+                  onTap: () => onNavigate(i),
+                  borderRadius: BorderRadius.circular(20),
+                  child: Container(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.circular(20),
+                      border: i == selected
+                          ? Border.all(color: customerGold)
+                          : null,
+                      gradient: i == selected
+                          ? const LinearGradient(
+                              colors: [Color(0xff715100), Color(0xff181b1a)],
+                            )
+                          : null,
+                    ),
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Icon(
+                          _icons[i],
+                          color: i == selected ? customerGold : Colors.white,
+                          size: 24,
+                        ),
+                        const SizedBox(height: 4),
+                        Text(
+                          customerText(context, _ar[i], _en[i]),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                          style: TextStyle(
+                            fontSize: 10,
+                            fontWeight: FontWeight.w700,
+                            color: i == selected ? customerGold : Colors.white,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                ),
+              ),
+            ),
+        ],
+      ),
+    ),
+  );
 }
 
 class CustomerActionTile extends StatelessWidget {
@@ -992,15 +1020,26 @@ class CustomerVehicleClassPriceList extends StatelessWidget {
     final isArabic = customerArabic(context);
     final raw = service['vehicle_class_prices'];
     final rows = raw is List
-        ? raw.whereType<Map>().map((row) => Map<String, dynamic>.from(row)).toList()
+        ? raw
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList()
         : <Map<String, dynamic>>[];
     final foreground = desktop ? const Color(0xFF071A36) : Colors.white;
     final muted = desktop ? const Color(0xFF526579) : customerIce;
 
     if (rows.isEmpty) {
       return Text(
-        customerText(context, 'اختر فئة السيارة لمعرفة السعر', 'Select a vehicle class to see the price'),
-        style: TextStyle(color: muted, fontSize: 14, fontWeight: FontWeight.w700),
+        customerText(
+          context,
+          'اختر فئة السيارة لمعرفة السعر',
+          'Select a vehicle class to see the price',
+        ),
+        style: TextStyle(
+          color: muted,
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+        ),
       );
     }
 

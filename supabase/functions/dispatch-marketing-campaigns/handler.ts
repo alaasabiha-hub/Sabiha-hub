@@ -381,7 +381,7 @@ async function sendToDevice(
   locale: string,
   firebaseToken: string,
   firebaseProjectId: string,
-): Promise<{ messageId?: string; errorCode?: string }> {
+): Promise<{ accepted: boolean; messageId?: string; errorCode?: string }> {
   const message: Json = {
     token,
     notification: {
@@ -435,15 +435,19 @@ async function sendToDevice(
         providerCode === "UNREGISTERED" ||
         details.some((item) => item.errorCode === "UNREGISTERED")
       ) {
-        return { errorCode: "UNREGISTERED" };
+        return { accepted: false, errorCode: "UNREGISTERED" };
       }
-      return { errorCode: providerCode.slice(0, 80) };
+      return { accepted: false, errorCode: providerCode.slice(0, 80) };
     }
     return {
+      // FCM's successful HTTP response is the acceptance signal. A message
+      // name is useful evidence, but a 2xx response without one must not be
+      // classified as failure and later become a duplicate-send candidate.
+      accepted: true,
       messageId: typeof result.name === "string" ? result.name : undefined,
     };
   } catch {
-    return { errorCode: "FCM_NETWORK_ERROR" };
+    return { accepted: false, errorCode: "FCM_NETWORK_ERROR" };
   }
 }
 
@@ -629,7 +633,7 @@ async function deliverRun(
         firebaseProjectId,
       );
       const attempt = {
-        status: sent.messageId ? "accepted" : "failed",
+        status: sent.accepted ? "accepted" : "failed",
         provider_message_id: sent.messageId ?? null,
         error_message: sent.errorCode ?? null,
         attempted_at: new Date().toISOString(),
@@ -643,7 +647,7 @@ async function deliverRun(
           body: JSON.stringify(attempt),
         },
       );
-      if (sent.messageId) {
+      if (sent.accepted) {
         deviceAccepted++;
       } else {
         deviceFailed++;

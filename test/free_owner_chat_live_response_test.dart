@@ -19,6 +19,7 @@ void main() {
         data['topic'] as String,
         data['period']['from'] as String,
         data['period']['to'] as String,
+        data['branch_id'] as String,
       ),
       isTrue,
     );

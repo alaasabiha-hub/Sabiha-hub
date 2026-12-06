@@ -163,8 +163,8 @@ void main() {
           );
           final save = find.text(
             lang == 'ar'
-                ? 'حفظ إذن الموافقة الشفهية'
-                : 'Save verbal approval permission',
+                ? 'حفظ سياسة الاستبدال الحضوري'
+                : 'Save in-center redemption policy',
           );
           await t.ensureVisible(save);
           await t.tap(save);
@@ -227,7 +227,7 @@ void main() {
         find.byKey(const ValueKey('owner_verbal_reason')),
         'Owner explicitly closes permission',
       );
-      final save = find.text('Save verbal approval permission');
+      final save = find.text('Save in-center redemption policy');
       await t.ensureVisible(save);
       await t.tap(save);
       await t.pumpAndSettle();

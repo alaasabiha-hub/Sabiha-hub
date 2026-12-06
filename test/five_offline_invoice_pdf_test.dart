@@ -5,6 +5,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sabiha_hub/invoices.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   final input = Platform.environment['SABIHA_FIVE_DOCUMENTS'];
   final output = Platform.environment['SABIHA_FIVE_PDFS'];
   if (input == null || output == null) {

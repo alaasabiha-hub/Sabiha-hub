@@ -122,6 +122,10 @@ class _OwnerEvidenceTasksScreenState extends State<OwnerEvidenceTasksScreen> {
       'سجّل المالك إتمام المراجعة',
       'Owner recorded review completion',
     ),
+    'deferred' => t(
+      'مؤجل؛ يلزم مقترح جديد بأدلة حديثة للمتابعة',
+      'Deferred; create a new proposal with current evidence to resume',
+    ),
     _ => key,
   };
   bool current(int generation, String? actor) =>
@@ -452,6 +456,16 @@ class _OwnerEvidenceTasksScreenState extends State<OwnerEvidenceTasksScreen> {
                           '${formatDate(row['from'] as String)} — ${formatDate(row['to'] as String)}',
                         ),
                         evidence(row),
+                        if (row['state'] == 'deferred')
+                          Text(
+                            t(
+                              'الأدلة المحفوظة لقطة غير قابلة للتعديل. أنشئ مقترحًا جديدًا للفترة الحالية بدل اعتماد هذه اللقطة لاحقًا.',
+                              'The saved evidence remains an immutable snapshot. Create a new proposal for the current period rather than approving this older snapshot later.',
+                            ),
+                            key: ValueKey(
+                              'deferred-evidence-${row['task_id']}',
+                            ),
+                          ),
                         Wrap(
                           spacing: 8,
                           runSpacing: 8,
@@ -484,6 +498,14 @@ class _OwnerEvidenceTasksScreenState extends State<OwnerEvidenceTasksScreen> {
                                     ? null
                                     : () => proposeOrReview(row, 'dismissed'),
                                 child: Text(t('رفض', 'Dismiss')),
+                              ),
+                            if (row['state'] == 'proposed' ||
+                                row['state'] == 'approved')
+                              TextButton(
+                                onPressed: busy || pending != null
+                                    ? null
+                                    : () => proposeOrReview(row, 'deferred'),
+                                child: Text(t('تأجيل', 'Defer')),
                               ),
                             TextButton(
                               onPressed: busy || pending != null

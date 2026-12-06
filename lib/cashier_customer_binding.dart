@@ -28,9 +28,11 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
   final phone = TextEditingController();
   int epoch = 0, bindingVersion = 0;
   bool busy = true, loaded = false;
+  bool noMatch = false;
   String? error, state;
   List<Map<String, dynamic>> candidates = [];
   Map<String, dynamic>? selected, pending, snapshot;
+  Map<String, dynamic>? pendingIntake, createdProfile;
   bool get active => mounted && widget.gateway.current;
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String a, String e) => ar ? a : e;
@@ -85,6 +87,7 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
     setState(() {
       busy = true;
       error = null;
+      noMatch = false;
       candidates = [];
       selected = null;
     });
@@ -102,9 +105,10 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
         result['candidates'] as List,
       );
       if (candidates.isEmpty) {
+        noMatch = true;
         error = t(
-          'لا يوجد ملف مطابق. استخدم تسجيل العميل الحالي دون إيميل.',
-          'No matching profile. Use the existing customer registration without email.',
+          'لا يوجد ملف مطابق لهذا الرقم.',
+          'No matching customer profile was found.',
         );
       }
     } catch (_) {
@@ -117,6 +121,78 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
     } finally {
       if (active && generation == epoch) setState(() => busy = false);
     }
+  }
+
+  Future<void> createCustomerProfile() async {
+    if (!active || busy || !loaded) return;
+    Map<String, dynamic>? command = pendingIntake;
+    if (command == null) {
+      final input = await showDialog<Map<String, dynamic>>(
+        context: context,
+        builder: (context) => _CashierCustomerIntakeDialog(
+          ar: ar,
+          initialPhone: phone.text.trim(),
+        ),
+      );
+      if (input == null || !active) return;
+      command = {
+        'p_request': newOrderRequestId(),
+        'p_branch': widget.branch,
+        'p_name': input['name'],
+        'p_phone': input['phone'],
+        'p_country': 'EG',
+        'p_consent': input['consent'],
+      };
+      pendingIntake = Map<String, dynamic>.from(command);
+    }
+
+    final generation = ++epoch;
+    widget.onMutationBusy(true);
+    setState(() {
+      busy = true;
+      noMatch = false;
+      error = null;
+    });
+    var refreshAfterSave = false;
+    try {
+      final result = await widget.gateway.call(
+        'register_cashier_customer_profile',
+        Map<String, dynamic>.from(command),
+      );
+      if (!active || generation != epoch) return;
+      if (result['status'] != 'created_unverified' ||
+          result['identity_verified'] != false ||
+          result['automatic_account_link'] != false ||
+          result['loyalty_accrual_authorized'] != false ||
+          result['loyalty_redemption_authorized'] != false ||
+          result['vehicle_created'] != false ||
+          result['auth_user_created'] != false) {
+        throw StateError('Unexpected customer intake receipt.');
+      }
+      createdProfile = Map<String, dynamic>.from(result);
+      pendingIntake = null;
+      phone.text = '${command['p_phone']}';
+      refreshAfterSave = true;
+    } catch (e) {
+      if (active && generation == epoch) {
+        if (e is PostgrestException) pendingIntake = null;
+        error = e is PostgrestException
+            ? t(
+                'تعذر إنشاء الملف أو يوجد رقم يحتاج مراجعة المالك. ابحث مجددًا وتحقق من البيانات.',
+                'Profile creation failed or this number needs owner review. Search again and check the details.',
+              )
+            : t(
+                'تعذر تأكيد الحفظ. أعد المحاولة بنفس الطلب لتجنب إنشاء ملف مكرر.',
+                'Could not confirm the save. Retry the same request to avoid a duplicate profile.',
+              );
+      }
+    } finally {
+      if (active) {
+        setState(() => busy = false);
+        widget.onMutationBusy(pendingIntake != null);
+      }
+    }
+    if (refreshAfterSave && active) await search();
   }
 
   Future<void> bind() async {
@@ -197,6 +273,18 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
           ),
           if (busy) const LinearProgressIndicator(),
           if (error != null) Text(error!),
+          if (createdProfile != null)
+            Card(
+              child: Padding(
+                padding: const EdgeInsets.all(10),
+                child: Text(
+                  t(
+                    'تم إنشاء ملف استقبال غير موثق (${createdProfile!['phone_masked']}). لم يُنشأ حساب دخول أو سيارة، ولم تُفعّل نقاط الولاء. إنشاء الملف لا يربطه بهذه الفاتورة.',
+                    'Created an unverified service-contact profile (${createdProfile!['phone_masked']}). No login or vehicle was created and loyalty remains off. Creating the profile does not bind it to this invoice.',
+                  ),
+                ),
+              ),
+            ),
           if (!loaded && !busy)
             OutlinedButton(
               onPressed: () => setState(() {
@@ -230,6 +318,8 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
             onChanged: (_) => setState(() {
               selected = null;
               candidates = [];
+              noMatch = false;
+              createdProfile = null;
             }),
             decoration: InputDecoration(
               labelText: t('رقم هاتف العميل', 'Customer phone'),
@@ -239,10 +329,33 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
             onPressed: !busy && loaded && pending == null ? search : null,
             child: Text(t('البحث عن العميل', 'Find customer')),
           ),
+          if (noMatch || pendingIntake != null)
+            OutlinedButton.icon(
+              onPressed: !busy && loaded ? createCustomerProfile : null,
+              icon: const Icon(Icons.person_add_alt_1, size: 18),
+              label: Text(
+                pendingIntake == null
+                    ? t(
+                        'إضافة ملف عميل بعد الموافقة',
+                        'Create customer profile with consent',
+                      )
+                    : t(
+                        'إعادة محاولة إنشاء الملف',
+                        'Retry customer profile creation',
+                      ),
+              ),
+            ),
           for (final customer in candidates) ...[
             Text(
               '${customer['name']} — ${customer['kind'] == 'app_customer' ? t('حساب التطبيق', 'App account') : t('ملف بدون تطبيق', 'Offline profile')}',
             ),
+            if ((customer['cars'] as List? ?? const []).isEmpty)
+              Text(
+                t(
+                  'لا توجد سيارة مسجلة لهذا الملف؛ لا يمكن ربطه بهذه المسودة حتى اختيار سيارة حقيقية مسجلة.',
+                  'This profile has no registered vehicle. It cannot be bound to this draft until an actual vehicle is registered.',
+                ),
+              ),
             for (final car in List<Map<String, dynamic>>.from(
               customer['cars'] as List,
             ))
@@ -277,5 +390,143 @@ class _CashierCustomerBindingState extends State<CashierCustomerBinding> {
         ],
       ),
     ),
+  );
+}
+
+class _CashierCustomerIntakeDialog extends StatefulWidget {
+  const _CashierCustomerIntakeDialog({
+    required this.ar,
+    required this.initialPhone,
+  });
+  final bool ar;
+  final String initialPhone;
+
+  @override
+  State<_CashierCustomerIntakeDialog> createState() =>
+      _CashierCustomerIntakeDialogState();
+}
+
+class _CashierCustomerIntakeDialogState
+    extends State<_CashierCustomerIntakeDialog> {
+  late final TextEditingController name = TextEditingController();
+  late final TextEditingController phone = TextEditingController(
+    text: widget.initialPhone,
+  );
+  bool consent = false;
+  String? error;
+  bool get ar => widget.ar;
+  String t(String a, String e) => ar ? a : e;
+
+  @override
+  void dispose() {
+    name.dispose();
+    phone.dispose();
+    super.dispose();
+  }
+
+  void submit() {
+    final fullName = name.text.trim().replaceAll(RegExp(r'\s+'), ' ');
+    if (fullName.length < 2 ||
+        fullName.length > 120 ||
+        phone.text.trim().isEmpty) {
+      setState(
+        () => error = t(
+          'أدخل الاسم ورقم الهاتف كاملًا.',
+          'Enter the customer name and complete phone number.',
+        ),
+      );
+      return;
+    }
+    if (!consent) {
+      setState(
+        () => error = t(
+          'يجب أن يوافق العميل على تسجيل بيانات التواصل لهذا الغرض.',
+          'The customer must agree to this limited contact record.',
+        ),
+      );
+      return;
+    }
+    final language = ar ? 'ar' : 'en';
+    Navigator.of(context).pop({
+      'name': fullName,
+      'phone': phone.text.trim(),
+      'consent': {
+        'accepted': true,
+        'version': 'cashier-contact-v1',
+        'language': language,
+        'text': ar
+            ? 'أوافق على تسجيل اسمي ورقم هاتفي للتواصل بشأن استقبال الخدمة والفاتورة فقط. لا يشمل ذلك التسويق أو ربط حساب التطبيق أو استخدام نقاط الولاء.'
+            : 'I agree to record my name and phone number only for service reception and receipt follow-up. This does not authorize marketing, app account linking, or loyalty use.',
+      },
+    });
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(t('ملف عميل جديد', 'New customer profile')),
+    content: SizedBox(
+      width: 420,
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            TextField(
+              controller: name,
+              autofocus: true,
+              textInputAction: TextInputAction.next,
+              decoration: InputDecoration(
+                labelText: t('اسم العميل', 'Customer name'),
+              ),
+            ),
+            const SizedBox(height: 10),
+            TextField(
+              controller: phone,
+              keyboardType: TextInputType.phone,
+              decoration: InputDecoration(
+                labelText: t('رقم الهاتف', 'Phone number'),
+              ),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              t(
+                'الغرض: استقبال الخدمة ومتابعة الإيصال فقط. لا تسويق، ولا إنشاء حساب دخول، ولا ربط تلقائي، ولا كسب أو استبدال نقاط قبل التحقق.',
+                'Purpose: service reception and receipt follow-up only. No marketing, login account, automatic account link, or loyalty earning/redemption before verification.',
+              ),
+            ),
+            CheckboxListTile(
+              value: consent,
+              contentPadding: EdgeInsets.zero,
+              controlAffinity: ListTileControlAffinity.leading,
+              onChanged: (value) => setState(() {
+                consent = value == true;
+                error = null;
+              }),
+              title: Text(
+                t(
+                  'أؤكد أن العميل اطّلع على الغرض أعلاه ووافق عليه.',
+                  'I confirm the customer saw the notice above and agreed.',
+                ),
+              ),
+            ),
+            if (error != null)
+              Text(
+                error!,
+                style: TextStyle(color: Theme.of(context).colorScheme.error),
+              ),
+          ],
+        ),
+      ),
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.of(context).pop(),
+        child: Text(t('إلغاء', 'Cancel')),
+      ),
+      FilledButton(
+        onPressed: submit,
+        child: Text(t('حفظ الملف', 'Save profile')),
+      ),
+    ],
   );
 }

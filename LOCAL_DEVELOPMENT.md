@@ -35,10 +35,14 @@ Never add `--no-backup`, run `db reset`, or apply the bootstrap to an existing d
 The VM itself can be stopped with the isolated Lima executable and matching
 `LIMA_HOME=.../work/runtime/instances`; this also retains its disk.
 
-`tools/prepare_local_stack.py` prepares a **fresh, separately initialized** sandbox.
-Its generated bootstrap excludes Auth/Storage test stubs. The real local database
-was initialized once using that file, including the existing Auth triggers captured
-through read-only metadata queries. SQL test fixtures are not production migrations.
+`tools/prepare_local_stack.py` prepares a **fresh, separately initialized** sandbox
+and copies the ordered `supabase/migrations` directory. Initialize a new local
+database with `supabase start` and let the CLI apply those migrations in order.
+Do not preload `test/database/bootstrap.sql`, `test/database/streamlit_business_schema.sql`,
+or any other public-schema fixture: doing so can conceal a missing migration
+prerequisite. The checked-in initial baseline now creates `public.business_orders`
+and the other legacy core tables before feature migrations reference them. Auth
+and Storage service schemas remain Supabase-managed. SQL fixtures are not migrations.
 
 Private local status, synthetic test accounts and isolated Streamlit secrets are
 under `.../work/runtime`, with restricted permissions. Do not publish them.

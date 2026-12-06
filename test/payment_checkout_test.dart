@@ -10,6 +10,8 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sabiha_hub/payment_checkout.dart';
 import 'package:sabiha_hub/invoice_presentation.dart';
 import 'package:sabiha_hub/invoices.dart';
+import 'package:sabiha_hub/invoice_printing.dart';
+import 'package:sabiha_hub/pdf_font_assets.dart';
 
 void main() {
   test('display number, localized states and Cairo invoice dates', () {
@@ -22,6 +24,15 @@ void main() {
     );
     expect(invoiceNumber({'invoice_id': 'legacy'}), 'legacy');
     expect(invoiceState('cash_on_receipt', true), 'نقدًا عند الاستلام');
+    expect(invoiceState('cash_simulated', true), 'نقدي تجريبي');
+    expect(invoiceState('cash_simulated', false), 'Simulated cash');
+    expect(invoiceState('card_manual_simulated', true), 'بطاقة يدوية تجريبية');
+    expect(
+      invoiceState('card_manual_simulated', false),
+      'Simulated manual card',
+    );
+    expect(invoiceState('split_simulated', true), 'دفع مختلط تجريبي');
+    expect(invoiceState('split_simulated', false), 'Simulated split payment');
     expect(invoiceState('pending', false), 'Awaiting confirmation');
     expect(
       invoiceDate({'issued_at_cairo': '2026-11-14T13:05:00'}, false),
@@ -86,7 +97,11 @@ void main() {
         expect(find.text('SH-INV-000001'), findsOneWidget);
         expect(find.byType(TextFormField), findsNothing);
         expect(
-          find.text(language == 'ar' ? 'سيتم تفعيل خدمة الدفع الإلكتروني قريبًا' : 'Online payment will be available soon'),
+          find.text(
+            language == 'ar'
+                ? 'سيتم تفعيل خدمة الدفع الإلكتروني قريبًا'
+                : 'Online payment will be available soon',
+          ),
           findsOneWidget,
         );
         expect(calls.length, 2);
@@ -95,57 +110,64 @@ void main() {
       },
     );
   }
-  test(
-    'numbered bilingual invoice PDF retains secure QR in all formats',
-    () async {
-      final font = File('assets/NotoNaskhArabic-Regular.ttf').readAsBytesSync(),
-          logo = File('assets/sabiha_brand_approved.png').readAsBytesSync();
-      final doc = <String, dynamic>{
-        'invoice_id': 'internal-uuid',
-        'invoice_number': 'SH-INV-000001',
-        'document_token': '00000000-0000-4000-8000-000000000123',
-        'portal_origin': 'https://sabiha.example.test',
-        'issued_at_cairo': '2026-11-14T13:05:00',
-        'payment_status': 'unpaid',
-        'payment_method': 'cash_on_receipt',
-        'service_status': 'pending',
-        'snapshot': {
-          'branch': {'name_ar': 'اختبار معزول', 'name_en': 'Isolated QA'},
-          'lines': [
-            {
-              'name': 'خدمة اختبار / Test service',
-              'quantity': 1,
-              'unit_price': 137.45,
-              'subtotal': 137.45,
-            },
-          ],
-          'total': 137.45,
-          'discount': 0,
-          'tax_amount': null,
-        },
-      };
-      final out = Platform.environment['SABIHA_NUMBERED_PDF_OUTPUT'];
-      for (final ar in [true, false]) {
-        for (final paper in ['A4', '58', '80']) {
-          final bytes = await buildInvoicePdf(
-            doc,
-            font,
-            logo,
-            paper: paper,
-            arabic: ar,
-          );
-          expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
-          if (out != null) {
-            await File('$out/Sabiha-numbered-${ar ? 'ar' : 'en'}-$paper.pdf')
-                .writeAsBytes(bytes);
-          }
+  test('numbered bilingual invoice PDF retains secure QR in all formats', () async {
+    final font = File('assets/NotoNaskhArabic-Regular.ttf').readAsBytesSync(),
+        logo = File('assets/sabiha_brand_approved.png').readAsBytesSync();
+    final doc = <String, dynamic>{
+      'invoice_id': 'internal-uuid',
+      'invoice_number': 'SH-INV-000001',
+      'document_token': '00000000-0000-4000-8000-000000000123',
+      'portal_origin': 'https://sabiha.example.test',
+      'issued_at_cairo': '2026-11-14T13:05:00',
+      'payment_status': 'unpaid',
+      'payment_method': 'cash_on_receipt',
+      'service_status': 'pending',
+      'snapshot': {
+        'branch': {'name_ar': 'اختبار معزول', 'name_en': 'Isolated QA'},
+        'lines': [
+          {
+            'name': 'خدمة اختبار / Test service',
+            'quantity': 1,
+            'unit_price': 137.45,
+            'subtotal': 137.45,
+          },
+        ],
+        'total': 137.45,
+        'discount': 0,
+        'tax_amount': null,
+      },
+    };
+    final out = Platform.environment['SABIHA_NUMBERED_PDF_OUTPUT'];
+    for (final ar in [true, false]) {
+      for (final paper in ['A4', '58', '80']) {
+        final bytes = await buildInvoicePdf(
+          doc,
+          font,
+          logo,
+          paper: paper,
+          arabic: ar,
+        );
+        expect(String.fromCharCodes(bytes.take(5)), '%PDF-');
+        expect(invoicePdfMediaFormat(bytes, paper), isNotNull);
+        expect(
+          RegExp(r'/Type\s*/Page\b').allMatches(latin1.decode(bytes)).length,
+          1,
+          reason:
+              'Short $paper ${ar ? 'Arabic' : 'English'} receipt, including QR, stays on one page',
+        );
+        if (out != null) {
+          await File('$out/Sabiha-numbered-${ar ? 'ar' : 'en'}-$paper.pdf')
+              .writeAsBytes(bytes);
         }
       }
-      expect(
-        invoiceDocumentUrl(doc),
-        contains('?invoice=00000000-0000-4000-8000-000000000123'),
-      );
-      expect(invoiceDocumentUrl(doc), isNot(contains('SH-INV')));
-    },
-  );
+    }
+    expect(
+      invoiceDocumentUrl(doc),
+      contains('?invoice=00000000-0000-4000-8000-000000000123'),
+    );
+    expect(invoiceDocumentUrl(doc), isNot(contains('SH-INV')));
+    final qr = buildSabihaQrSvg(invoiceDocumentUrl(doc));
+    expect(qr, contains('<rect width="320.0" height="320.0" fill="#fff"/>'));
+    expect(qr, contains('<path d="M'));
+  });
 }

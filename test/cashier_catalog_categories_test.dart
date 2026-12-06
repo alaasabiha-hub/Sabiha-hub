@@ -46,11 +46,9 @@ void main() {
         ),
       ),
     );
-    final buttons = find.byType(OutlinedButton);
-    expect(
-      (tester.widget<OutlinedButton>(buttons.first).key),
-      const ValueKey('pos_item_b'),
-    );
+    final firstItemButton = find.byKey(const ValueKey('pos_item_b'));
+    expect(firstItemButton, findsOneWidget);
+    expect(tester.widget<InkWell>(firstItemButton).onTap, isNotNull);
     expect(items.first['item_id'], 'a');
     await tester.tap(find.byKey(const ValueKey('pos_category_wash')));
     await tester.pumpAndSettle();

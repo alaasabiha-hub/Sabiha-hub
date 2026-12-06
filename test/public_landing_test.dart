@@ -226,9 +226,14 @@ void main() {
         ),
       );
       await t.pumpAndSettle();
-      await t.ensureVisible(
-        find.byKey(const ValueKey('public-category-reward')),
+      final rewardCategory = find.byKey(
+        const ValueKey('public-category-reward'),
       );
+      await Scrollable.ensureVisible(
+        t.element(rewardCategory),
+        alignment: .5,
+      );
+      await t.pumpAndSettle();
       await t.tap(find.byKey(const ValueKey('public-category-reward')));
       await t.pumpAndSettle();
       final details = find.text('View details');

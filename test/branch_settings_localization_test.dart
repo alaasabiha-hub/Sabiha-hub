@@ -41,8 +41,9 @@ void main() {
                     'minimum_subtotal': 0,
                     'is_active': true,
                     'temporarily_closed': false,
-                    'delivery_enabled': false,
-                    'inspection_required': false,
+                    'delivery_enabled': true,
+                    'inspection_required': true,
+                    'cashier_walk_in_services_enabled': false,
                   },
                 ],
                 'staff_profiles' => <Map<String, dynamic>>[
@@ -92,6 +93,30 @@ void main() {
         expect(
           Directionality.of(tester.element(find.byType(BranchSettingsScreen))),
           ar ? TextDirection.rtl : TextDirection.ltr,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const ValueKey('branch_delivery_enabled')),
+              )
+              .value,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const ValueKey('branch_inspection_required')),
+              )
+              .value,
+          isTrue,
+        );
+        expect(
+          tester
+              .widget<SwitchListTile>(
+                find.byKey(const ValueKey('branch_cashier_walk_in_services')),
+              )
+              .value,
+          isFalse,
         );
         expect(
           methods.length,

@@ -51,7 +51,8 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
   bool active = true,
       closed = false,
       delivery = false,
-      inspectionRequired = false;
+      inspectionRequired = false,
+      cashierWalkInServices = false;
   @override
   void initState() {
     super.initState();
@@ -78,25 +79,32 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
     try {
       final b = await widget.client
           .from('business_branches')
-          .select()
+          .select(
+            'branch_id,is_default,name_ar,name_en,address_ar,address_en,maps_url,whatsapp_phone,minimum_subtotal,is_active,temporarily_closed,delivery_enabled,inspection_required,cashier_walk_in_services_enabled',
+          )
           .order('name_ar');
       branches = List<Map<String, dynamic>>.from(b);
+      if (branches.isEmpty) {
+        throw StateError('No owner-visible branches');
+      }
       selected ??= branches.firstWhere(
         (b) => b['is_default'] == true,
         orElse: () => branches.first,
       )['branch_id'];
       final current = branches.firstWhere((b) => b['branch_id'] == selected);
-      nameAr.text = current['name_ar'];
-      nameEn.text = current['name_en'];
-      addressAr.text = current['address_ar'];
-      addressEn.text = current['address_en'];
-      maps.text = current['maps_url'];
-      phone.text = current['whatsapp_phone'];
-      minimum.text = current['minimum_subtotal'].toString();
-      active = current['is_active'];
-      closed = current['temporarily_closed'];
-      delivery = current['delivery_enabled'];
-      inspectionRequired = current['inspection_required'];
+      nameAr.text = current['name_ar']?.toString() ?? '';
+      nameEn.text = current['name_en']?.toString() ?? '';
+      addressAr.text = current['address_ar']?.toString() ?? '';
+      addressEn.text = current['address_en']?.toString() ?? '';
+      maps.text = current['maps_url']?.toString() ?? '';
+      phone.text = current['whatsapp_phone']?.toString() ?? '';
+      minimum.text = current['minimum_subtotal']?.toString() ?? '0';
+      active = current['is_active'] == true;
+      closed = current['temporarily_closed'] == true;
+      delivery = current['delivery_enabled'] == true;
+      inspectionRequired = current['inspection_required'] == true;
+      cashierWalkInServices =
+          current['cashier_walk_in_services_enabled'] == true;
       hours = List<Map<String, dynamic>>.from(
         await widget.client
             .from('business_branch_hours')
@@ -436,6 +444,7 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
           onChanged: (v) => setState(() => closed = v),
         ),
         SwitchListTile(
+          key: const ValueKey('branch_delivery_enabled'),
           value: delivery,
           title: Text(t('توصيل منتجات هذا الفرع', 'Product delivery enabled')),
           onChanged: (v) => setState(() => delivery = v),
@@ -466,6 +475,8 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
                         'temporarily_closed': closed,
                         'delivery_enabled': delivery,
                         'inspection_required': inspectionRequired,
+                        'cashier_walk_in_services_enabled':
+                            cashierWalkInServices,
                         'minimum_subtotal': double.parse(minimum.text),
                       })
                       .eq('branch_id', selected!);
@@ -473,6 +484,7 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
           child: Text(t('حفظ بيانات الفرع', 'Save establishment details')),
         ),
         SwitchListTile(
+          key: const ValueKey('branch_inspection_required'),
           value: inspectionRequired,
           title: Text(
             t(
@@ -481,6 +493,25 @@ class _BranchSettingsScreenState extends State<BranchSettingsScreen> {
             ),
           ),
           onChanged: (v) => setState(() => inspectionRequired = v),
+        ),
+        SwitchListTile(
+          key: const ValueKey('branch_cashier_walk_in_services'),
+          value: cashierWalkInServices,
+          title: Text(
+            t(
+              'السماح ببيع الخدمات مباشرة من الكاشير دون موعد',
+              'Allow direct cashier service sales without an appointment',
+            ),
+          ),
+          subtitle: Text(
+            t(
+              'يتطلب البيع المباشر وردية مفتوحة وصلاحية تحصيل. لا يغيّر قواعد مواعيد الحجوزات.',
+              'Direct sales still require an open shift and collection permission. This does not change advance-booking rules.',
+            ),
+          ),
+          onChanged: busy
+              ? null
+              : (value) => setState(() => cashierWalkInServices = value),
         ),
         const Divider(),
         Text(t('ساعات العمل بتوقيت مصر', 'Business hours in Egypt time')),

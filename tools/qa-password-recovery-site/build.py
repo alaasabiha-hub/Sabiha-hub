@@ -12,7 +12,8 @@ import sys
 
 QA_URL = "https://aspijgoujajgyfgvdcav.supabase.co"
 SOURCE = Path(__file__).resolve().parent
-PUBLIC_FILES = ("index.html", "styles.css", "recovery.js", "_headers")
+PUBLIC_FILES = ("index.html", "styles.css", "recovery.js", "staff-invite.html", "staff-invite.js", "staff-invite-flow.mjs", "_headers")
+OFFICIAL_LOGO = Path(__file__).resolve().parents[2] / "assets" / "sabiha_logo.svg"
 
 
 def main() -> int:
@@ -35,6 +36,10 @@ def main() -> int:
     output.mkdir(parents=True, exist_ok=True)
     for filename in PUBLIC_FILES:
         shutil.copy2(SOURCE / filename, output / filename)
+    if not OFFICIAL_LOGO.is_file():
+        print("Refusing build: approved Sabiha Hub logo is missing.", file=sys.stderr)
+        return 2
+    shutil.copy2(OFFICIAL_LOGO, output / "sabiha-logo.svg")
     config = {
         "supabaseUrl": QA_URL,
         "publishableKey": key,

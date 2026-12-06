@@ -17,6 +17,8 @@ abstract class RecruitmentGateway {
       throw UnsupportedError('CV upload unavailable');
   Future<String> downloadCv(String applicationId) =>
       throw UnsupportedError('CV download unavailable');
+  Future<Map<String, dynamic>> scanCv(String applicationId, String requestId) =>
+      throw UnsupportedError('CV malware scan unavailable');
 }
 
 class SupabaseRecruitmentGateway extends RecruitmentGateway {
@@ -73,6 +75,27 @@ class SupabaseRecruitmentGateway extends RecruitmentGateway {
     }
     return '${client.storage.url.replaceAll(RegExp(r'/+$'), '')}$path';
   }
+
+  @override
+  Future<Map<String, dynamic>> scanCv(
+    String applicationId,
+    String requestId,
+  ) async {
+    final response = await client.functions.invoke(
+      'recruitment-cv',
+      body: {
+        'action': 'scan',
+        'application_id': applicationId,
+        'request_id': requestId,
+      },
+    );
+    if (response.status != 200) {
+      throw Exception(
+        (response.data as Map?)?['error'] ?? 'CV scan unavailable',
+      );
+    }
+    return Map<String, dynamic>.from(response.data as Map);
+  }
 }
 
 class RecruitmentCvFile {
@@ -112,11 +135,13 @@ class RecruitmentScreen extends StatefulWidget {
     this.owner = false,
     this.gateway,
     this.cvPicker,
+    this.interviewPicker,
   });
   final SupabaseClient client;
   final bool owner;
   final RecruitmentGateway? gateway;
   final Future<RecruitmentCvFile?> Function()? cvPicker;
+  final Future<DateTime?> Function(BuildContext context)? interviewPicker;
   @override
   State<RecruitmentScreen> createState() => _RecruitmentScreenState();
 }
@@ -247,15 +272,23 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
     }
   }
 
-  Future<void> _downloadCv(String id) async {
+  Future<void> _downloadCv(String id, {required bool scannedClean}) async {
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        title: Text(tr('Unscanned PDF attachment', 'مرفق PDF غير مفحوص')),
+        title: Text(
+          scannedClean
+              ? tr('ClamAV-scanned PDF attachment', 'ملف PDF مفحوص عبر ClamAV')
+              : tr('Unscanned PDF attachment', 'مرفق PDF غير مفحوص'),
+        ),
         content: Text(
           tr(
-            'This applicant file is untrusted and has not been malware scanned. Download it only if you choose to handle an untrusted attachment. It is never previewed or automatically processed here.',
-            'هذا الملف غير موثوق ولم يتم فحصه ضد البرمجيات الضارة. نزله فقط إذا اخترت التعامل مع مرفق غير موثوق. لا يتم عرضه أو معالجته تلقائياً هنا.',
+            scannedClean
+                ? 'ClamAV reported this PDF clean at the recorded signature version. Keep standard attachment precautions; the file is never previewed or automatically processed here.'
+                : 'This applicant file is untrusted and has not been malware scanned. Download it only if you choose to handle an untrusted attachment. It is never previewed or automatically processed here.',
+            scannedClean
+                ? 'أفاد ClamAV بسلامة ملف PDF وفق إصدار التواقيع المسجل. استمر في احتياطات المرفقات المعتادة؛ لا يتم عرض الملف أو معالجته تلقائيًا.'
+                : 'هذا الملف غير موثوق ولم يتم فحصه ضد البرمجيات الضارة. نزله فقط إذا اخترت التعامل مع مرفق غير موثوق. لا يتم عرضه أو معالجته تلقائيًا هنا.',
           ),
         ),
         actions: [
@@ -297,6 +330,66 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
     }
   }
 
+  Future<void> _scanCv(String id) async {
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (ctx) => AlertDialog(
+        title: Text(tr('Scan CV with ClamAV', 'فحص السيرة الذاتية بـ ClamAV')),
+        content: Text(
+          tr(
+            'This sends the private PDF to the organization’s self-hosted ClamAV scanner over HTTPS. No file is sent when that scanner is not configured. The scan result is recorded with the owner and signature version; an infected file stays blocked.',
+            'يرسل هذا ملف PDF الخاص إلى ماسح ClamAV تستضيفه المنشأة عبر HTTPS. لا يُرسل الملف إذا لم يكن الماسح مضبوطًا. تُسجّل النتيجة مع المالك وإصدار التواقيع، ويظل الملف المصاب محظورًا.',
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(ctx, false),
+            child: Text(tr('Cancel', 'إلغاء')),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.pop(ctx, true),
+            child: Text(tr('Scan', 'فحص')),
+          ),
+        ],
+      ),
+    );
+    if (confirmed != true || !mounted) return;
+    setState(() {
+      busy = true;
+      error = null;
+      receipt = null;
+    });
+    try {
+      final result = await api.scanCv(id, hrRequestId());
+      await _load();
+      if (mounted) {
+        final infected = result['result'] == 'infected';
+        setState(
+          () => receipt = infected
+              ? tr(
+                  'Malware detected. Download remains blocked.',
+                  'تم اكتشاف برمجية ضارة. يظل التنزيل محظورًا.',
+                )
+              : tr(
+                  'ClamAV scan completed and recorded.',
+                  'اكتمل فحص ClamAV وتم تسجيله.',
+                ),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(
+          () => error = tr(
+            'Scanner unavailable or result could not be verified. The file remains quarantined and unscanned.',
+            'الماسح غير متاح أو تعذّر التحقق من النتيجة. يظل الملف معزولًا وغير مفحوص.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+  }
+
   Future<void> _form(
     String title,
     String action,
@@ -305,9 +398,13 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
     List<Map<String, dynamic>> accounts = const [],
     bool branch = false,
   }) async {
-    final controls = {for (final f in fields) f.$1: TextEditingController()};
+    final controls = {
+      for (final f in fields.where((f) => f.$1 != 'interview_at'))
+        f.$1: TextEditingController(),
+    };
     String? account, branchId, selectedToken, selectedName;
     Uint8List? selectedCv;
+    DateTime? interviewAt;
     final result = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -358,22 +455,47 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
                       onChanged: (v) => update(() => branchId = v),
                     ),
                   for (final f in fields)
-                    Padding(
-                      padding: const EdgeInsets.symmetric(vertical: 6),
-                      child: TextField(
-                        controller: controls[f.$1],
-                        maxLines:
-                            f.$1.contains('details') ||
-                                f.$1 == 'message' ||
-                                f.$1 == 'owner_note'
-                            ? 3
-                            : 1,
-                        decoration: InputDecoration(
-                          labelText: f.$2,
-                          border: const OutlineInputBorder(),
+                    if (f.$1 == 'interview_at')
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: OutlinedButton.icon(
+                          key: const Key('recruitment-interview-picker'),
+                          onPressed: () async {
+                            final picked =
+                                await (widget.interviewPicker ??
+                                    _pickInterviewDateTime)(ctx);
+                            if (picked != null && ctx.mounted) {
+                              update(() => interviewAt = picked);
+                            }
+                          },
+                          icon: const Icon(Icons.event),
+                          label: Text(
+                            interviewAt == null
+                                ? tr(
+                                    'Choose interview date and time · local time',
+                                    'اختر تاريخ ووقت المقابلة · بالتوقيت المحلي',
+                                  )
+                                : '${MaterialLocalizations.of(ctx).formatMediumDate(interviewAt!)} · ${MaterialLocalizations.of(ctx).formatTimeOfDay(TimeOfDay.fromDateTime(interviewAt!))} (${interviewAt!.timeZoneName})',
+                          ),
+                        ),
+                      )
+                    else
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: TextField(
+                          controller: controls[f.$1],
+                          maxLines:
+                              f.$1.contains('details') ||
+                                  f.$1 == 'message' ||
+                                  f.$1 == 'owner_note'
+                              ? 3
+                              : 1,
+                          decoration: InputDecoration(
+                            labelText: f.$2,
+                            border: const OutlineInputBorder(),
+                          ),
                         ),
                       ),
-                    ),
                   if (action == 'submit') ...[
                     OutlinedButton.icon(
                       onPressed: () async {
@@ -479,6 +601,10 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
                 final values = {
                   for (final e in controls.entries) e.key: e.value.text.trim(),
                 };
+                if (action == 'review' && fixed['status'] == 'interview') {
+                  values['interview_at'] =
+                      interviewAt?.toUtc().toIso8601String() ?? '';
+                }
                 final optional = {'email', 'phone', 'message', 'owner_note'};
                 if (values.entries.any(
                   (e) => !optional.contains(e.key) && e.value.isEmpty,
@@ -512,6 +638,23 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
         token: selectedToken,
       );
     }
+  }
+
+  Future<DateTime?> _pickInterviewDateTime(BuildContext context) async {
+    final now = DateTime.now();
+    final date = await showDatePicker(
+      context: context,
+      initialDate: now.add(const Duration(days: 1)),
+      firstDate: now,
+      lastDate: now.add(const Duration(days: 365)),
+    );
+    if (date == null || !context.mounted) return null;
+    final time = await showTimePicker(
+      context: context,
+      initialTime: TimeOfDay.fromDateTime(now.add(const Duration(hours: 1))),
+    );
+    if (time == null) return null;
+    return DateTime(date.year, date.month, date.day, time.hour, time.minute);
   }
 
   Widget button(String en, String arabic, VoidCallback fn) =>
@@ -724,16 +867,86 @@ class _RecruitmentScreenState extends State<RecruitmentScreen> {
                               if (a['owner_note'] != '')
                                 Text('${a['owner_note']}'),
                               const SizedBox(height: 10),
-                              if ((a['cv'] as Map?)?['state'] ==
-                                  'quarantined_unscanned')
-                                Align(
-                                  alignment: AlignmentDirectional.centerStart,
-                                  child: button(
-                                    'Download unscanned CV',
-                                    'تنزيل سيرة ذاتية غير مفحوصة',
-                                    () => _downloadCv(a['id'] as String),
-                                  ),
-                                ),
+                              Builder(
+                                builder: (context) {
+                                  final cv = Map<String, dynamic>.from(
+                                    (a['cv'] as Map?) ?? const {},
+                                  );
+                                  final cvState = cv['state'] as String?;
+                                  if (![
+                                    'quarantined_unscanned',
+                                    'quarantined_clean',
+                                    'quarantined_infected',
+                                  ].contains(cvState)) {
+                                    return const SizedBox.shrink();
+                                  }
+                                  final unscanned =
+                                      cvState == 'quarantined_unscanned';
+                                  final infected =
+                                      cvState == 'quarantined_infected';
+                                  return Padding(
+                                    padding: const EdgeInsets.only(top: 8),
+                                    child: Column(
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.stretch,
+                                      children: [
+                                        Text(
+                                          unscanned
+                                              ? tr(
+                                                  'Private attachment · not scanned',
+                                                  'مرفق خاص · غير مفحوص',
+                                                )
+                                              : infected
+                                              ? tr(
+                                                  'ClamAV detected malware · download blocked',
+                                                  'اكتشف ClamAV برمجية ضارة · التنزيل محظور',
+                                                )
+                                              : tr(
+                                                  'ClamAV scan recorded clean',
+                                                  'نتيجة ClamAV المسجلة: سليم',
+                                                ),
+                                          style: TextStyle(
+                                            color: infected
+                                                ? Theme.of(context)
+                                                      .colorScheme
+                                                      .error
+                                                : null,
+                                            fontWeight: FontWeight.w600,
+                                          ),
+                                        ),
+                                        Wrap(
+                                          spacing: 8,
+                                          runSpacing: 8,
+                                          children: [
+                                            button(
+                                              unscanned
+                                                  ? 'Scan with self-hosted ClamAV'
+                                                  : 'Rescan with ClamAV',
+                                              unscanned
+                                                  ? 'فحص عبر ClamAV مستضاف ذاتيًا'
+                                                  : 'إعادة الفحص بـ ClamAV',
+                                              () => _scanCv(a['id'] as String),
+                                            ),
+                                            if (!infected)
+                                              button(
+                                                unscanned
+                                                    ? 'Download unscanned CV'
+                                                    : 'Download scanned CV',
+                                                unscanned
+                                                    ? 'تنزيل سيرة ذاتية غير مفحوصة'
+                                                    : 'تنزيل السيرة المفحوصة',
+                                                () => _downloadCv(
+                                                  a['id'] as String,
+                                                  scannedClean: !unscanned,
+                                                ),
+                                              ),
+                                          ],
+                                        ),
+                                      ],
+                                    ),
+                                  );
+                                },
+                              ),
                               if (![
                                 'prepared',
                                 'activated',

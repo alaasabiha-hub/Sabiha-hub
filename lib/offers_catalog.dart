@@ -4,6 +4,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'home_tagline.dart';
+import 'customer_visuals.dart';
 
 import 'welcome_ui.dart' show approvedBrandAsset, hubBlue, hubNavy, hubSilver;
 
@@ -1104,43 +1105,23 @@ class _OffersCatalogPageState extends State<OffersCatalogPage> {
             key: scaffold,
             backgroundColor: hubNavy,
             drawer: drawer(),
-            bottomNavigationBar: mobile
-                ? NavigationBar(
-                    height: 72,
-                    backgroundColor: const Color(0xFF03162D),
-                    indicatorColor: promotionGold,
-                    selectedIndex: 3,
-                    onDestinationSelected: (i) {
-                      if (i == 0) home();
-                      if (i == 1) widget.onServices();
-                      if (i == 2) widget.onBooking();
-                      if (i == 3) choose('limited', reveal: true);
-                      if (i == 4) widget.onAccount();
-                    },
-                    destinations: [
-                      NavigationDestination(
-                        icon: const Icon(Icons.home_outlined),
-                        label: t('الرئيسية', 'Home'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.grid_view_outlined),
-                        label: t('الخدمات', 'Services'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.calendar_month_outlined),
-                        label: t('الحجز', 'Booking'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.sell_outlined),
-                        label: t('العروض', 'Offers'),
-                      ),
-                      NavigationDestination(
-                        icon: const Icon(Icons.person_outline),
-                        label: t('حسابي', 'Account'),
-                      ),
-                    ],
-                  )
-                : null,
+            bottomNavigationBar: CustomerBottomNavigationBar(
+              selected: widget.isLanding ? 0 : -1,
+              onNavigate: (index) {
+                switch (index) {
+                  case 0:
+                    home();
+                  case 1:
+                    widget.onServices();
+                  case 2:
+                    widget.onBooking();
+                  case 3:
+                    widget.onShop?.call();
+                  case 4:
+                    widget.onAccount();
+                }
+              },
+            ),
             body: SafeArea(
               bottom: false,
               child: Column(
@@ -1159,6 +1140,7 @@ class _OffersCatalogPageState extends State<OffersCatalogPage> {
                         ),
                         child: ListView(
                           controller: scroll,
+                          padding: const EdgeInsets.only(bottom: 88),
                           children: [
                             hero(mobile),
                             Center(
@@ -1401,7 +1383,8 @@ class _OffersCatalogPageState extends State<OffersCatalogPage> {
                                       if (widget.isLanding &&
                                           widget.onCareers != null)
                                         careersBanner(mobile),
-                                      if (widget.onStaff != null)
+                                      if (widget.isLanding &&
+                                          widget.onStaff != null)
                                         Padding(
                                           padding: const EdgeInsets.only(
                                             top: 18,

@@ -1,6 +1,13 @@
 import 'dart:convert';
 
 class AppConfig {
+  static const _localSupabaseHosts = {
+    'localhost',
+    '127.0.0.1',
+    '::1',
+    '10.0.2.2',
+  };
+
   static const environment = String.fromEnvironment(
     'APP_ENV',
     defaultValue: 'local',
@@ -9,10 +16,99 @@ class AppConfig {
     'ALLOW_REMOTE_STAGING',
     defaultValue: false,
   );
+
+  /// Opt-in routing for the isolated QA cashier ledger. This must remain
+  /// disabled unless the build targets the dedicated QA Supabase project.
+  static const qaPosSimulationMode = bool.fromEnvironment(
+    'QA_POS_SIMULATION_MODE',
+    defaultValue: false,
+  );
   static const multiBranchEnabled = bool.fromEnvironment(
     'ENABLE_MULTI_BRANCH',
     defaultValue: false,
   );
+
+  /// Builds a locked-down, dedicated cashier terminal shell. The shell still
+  /// requires an owner-issued one-time pairing code and server-side Auth.
+  static const cashierKioskMode = bool.fromEnvironment(
+    'CASHIER_KIOSK_MODE',
+    defaultValue: false,
+  );
+  static String cashierTerminalSessionStorageKeyFor(
+    String supabaseUrl, {
+    String? tabId,
+  }) {
+    final host = Uri.parse(supabaseUrl).host.toLowerCase();
+    // Local Supabase has no hosted project ref. Give it a stable isolated
+    // namespace so the local cashier can use the same terminal-auth flow
+    // without colliding with a hosted project's persisted device session.
+    final project = const {'localhost', '127.0.0.1', '::1'}.contains(host)
+        ? 'local'
+        : host.split('.').first;
+    if (project.isEmpty) {
+      throw const FormatException('Invalid cashier session project');
+    }
+    // Native terminals have one app instance and no browser tab namespace.
+    if (tabId == null) return 'sb-v2-$project-cashier-kiosk-auth-token';
+    if (!RegExp(r'^[a-zA-Z0-9_-]{16,80}$').hasMatch(tabId)) {
+      throw const FormatException('Invalid cashier tab id');
+    }
+    return 'sb-v2-$project-cashier-kiosk-$tabId-auth-token';
+  }
+
+  /// The browser app contains both customer pages and the staff portal. Keep
+  /// their Supabase sessions in distinct persistent storage slots so a token
+  /// refresh or sign-in in another tab cannot replace the active identity.
+  /// Staff keeps Supabase's established key for backward-compatible restore;
+  /// customers receive a separate key. The standalone cashier already has a
+  /// dedicated terminal key above.
+  static String webAuthSessionStorageKeyFor(
+    String supabaseUrl, {
+    required Uri pageUri,
+    required String tabId,
+  }) {
+    final project = Uri.parse(supabaseUrl).host.split('.').first;
+    if (project.isEmpty || !RegExp(r'^[a-zA-Z0-9_-]{16,80}$').hasMatch(tabId)) {
+      throw const FormatException('Invalid Supabase session project');
+    }
+    final surface = authSurfaceForUri(pageUri);
+    // v2 intentionally separates new sessions from legacy builds that shared
+    // a copied sessionStorage tab id. This prevents an open old tab from
+    // overwriting the isolated session written by the fixed build.
+    return 'sb-v2-$project-$surface-$tabId-auth-token';
+  }
+
+  static String authSurfaceForUri(Uri pageUri) {
+    final fragment = Uri.tryParse(pageUri.fragment);
+    final rawRoute = fragment?.path ?? '';
+    final route = rawRoute.isEmpty || rawRoute.startsWith('/')
+        ? rawRoute
+        : '/$rawRoute';
+    if (route == '/staff-home' ||
+        route == '/staff-login' ||
+        route.startsWith('/staff/') ||
+        route.startsWith('/owner/') ||
+        route.startsWith('/admin/')) {
+      return 'staff';
+    }
+    return 'customer';
+  }
+
+  static bool shouldReloadForAuthSurfaceTransition({
+    required Uri currentUri,
+    required String targetRoute,
+  }) {
+    final currentSurface = authSurfaceForUri(currentUri);
+    final nextSurface = authSurfaceForUri(
+      currentUri.replace(fragment: targetRoute),
+    );
+    return currentSurface != nextSurface;
+  }
+
+  static bool useGenericWebRouter({
+    required bool isWeb,
+    required bool cashierKioskMode,
+  }) => isWeb && !cashierKioskMode;
   static const supabaseUrl = String.fromEnvironment(
     'SUPABASE_URL',
     defaultValue: 'http://127.0.0.1:54321',
@@ -63,6 +159,29 @@ class AppConfig {
 
   static bool get isQaStaging => isQaStagingFor();
 
+  /// A standalone cashier may run against the isolated local Supabase stack
+  /// for end-to-end QA. Remote hosts remain restricted to the explicitly
+  /// approved hosted QA project.
+  static bool cashierKioskEnvironmentAllowedFor({
+    String url = supabaseUrl,
+    String appEnvironment = environment,
+  }) {
+    if (isQaStagingFor(url: url, appEnvironment: appEnvironment)) return true;
+    final uri = Uri.tryParse(url);
+    return appEnvironment == 'local' &&
+        uri?.scheme == 'http' &&
+        _localSupabaseHosts.contains(uri?.host.toLowerCase());
+  }
+
+  static bool qaPosSimulationEnabledFor({
+    required bool enabled,
+    String url = supabaseUrl,
+    String appEnvironment = environment,
+  }) => enabled && isQaStagingFor(url: url, appEnvironment: appEnvironment);
+
+  static bool get qaPosSimulationEnabled =>
+      qaPosSimulationEnabledFor(enabled: qaPosSimulationMode);
+
   static Uri? get qaPasswordRecoveryPage => passwordRecoveryPageFor();
 
   static String? validate({
@@ -72,7 +191,7 @@ class AppConfig {
     bool remoteStagingAllowed = allowRemoteStaging,
   }) {
     final uri = Uri.tryParse(url);
-    const localHosts = {'localhost', '127.0.0.1', '::1', '10.0.2.2'};
+    const localHosts = _localSupabaseHosts;
     if (uri == null ||
         !{'http', 'https'}.contains(uri.scheme) ||
         uri.userInfo.isNotEmpty ||
@@ -95,6 +214,13 @@ class AppConfig {
       }
     } else {
       return 'بيئة التطبيق غير معروفة؛ تم إيقاف الاتصال بقاعدة البيانات.';
+    }
+    if (cashierKioskMode &&
+        !cashierKioskEnvironmentAllowedFor(
+          url: url,
+          appEnvironment: appEnvironment,
+        )) {
+      return 'وضع جهاز الكاشير مفعّل لنسخة QA المعزولة فقط.';
     }
     if (key.trim().isEmpty) {
       return appEnvironment == 'staging'

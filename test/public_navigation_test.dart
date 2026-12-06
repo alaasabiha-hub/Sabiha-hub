@@ -88,12 +88,26 @@ void main() {
           home: HomeScreen(
             locale: const Locale('en'),
             onLanguageChanged: (_) async {},
+            onShop: () =>
+                Navigator.of(
+                  tester.element(
+                    find.byKey(const ValueKey('public-reference-header')),
+                  ),
+                ).push(
+                  MaterialPageRoute<void>(
+                    builder: (_) => const Scaffold(body: Text('Product shop')),
+                  ),
+                ),
           ),
         ),
       );
       await tester.pumpAndSettle();
 
-      expect(find.text('Shop'), findsOneWidget);
+      final headerShop = find.descendant(
+        of: find.byKey(const ValueKey('public-reference-header')),
+        matching: find.text('Shop'),
+      );
+      expect(headerShop, findsOneWidget);
       expect(find.byKey(const ValueKey('public-client-login')), findsOneWidget);
       expect(
         find.descendant(
@@ -105,7 +119,7 @@ void main() {
       expect(find.byKey(const ValueKey('public-staff-footer')), findsOneWidget);
       expect(tester.takeException(), isNull);
 
-      await tester.tap(find.text('Shop'));
+      await tester.tap(headerShop);
       await tester.pumpAndSettle();
       expect(find.text('Product shop'), findsOneWidget);
       expect(tester.takeException(), isNull);

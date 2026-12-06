@@ -295,7 +295,13 @@ void main() {
       });
       await t.pumpWidget(
         MaterialApp(
-          home: Scaffold(body: CustomerRewardWallet(client: client)),
+          home: Scaffold(
+            body: CustomerRewardWallet(
+              client: client,
+              currentCustomerId: () => 'qa-customer',
+              authChanges: const Stream<AuthState>.empty(),
+            ),
+          ),
         ),
       );
       await t.runAsync(

@@ -17,6 +17,7 @@ Widget host(fixture.FakeGateway gateway, {String lang = 'en', DateTime? end}) =>
         gateway: gateway,
         from: DateTime(2026, 11, 1),
         to: end ?? DateTime(2026, 11, 15),
+        branchId: 'test-branch',
       ),
     );
 Future<void> send(WidgetTester tester, String text) async {
@@ -41,6 +42,28 @@ Future<void> reveal(WidgetTester tester) {
 
 void main() {
   testWidgets(
+    'common natural revenue and collection questions map to bounded topics',
+    (tester) async {
+      for (final (lang, prompt, expected) in [
+        ('en', 'How much did we sell?', 'billing'),
+        ('ar', 'إجمالي المبيعات؟', 'billing'),
+        ('en', 'What have we collected?', 'collections'),
+        ('ar', 'ما صافي التحصيل؟', 'collections'),
+        ('en', 'Did we make a profit?', 'profit'),
+        ('ar', 'ما صافي الربح؟', 'profit'),
+      ]) {
+        final g = fixture.FakeGateway();
+        addTearDown(g.events.close);
+        await tester.pumpWidget(host(g, lang: lang));
+        await send(tester, prompt);
+        expect(g.calls.single['topic'], expected, reason: prompt);
+        expect(g.calls.single['language'], lang);
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+  );
+
+  testWidgets(
     'natural Arabic and English collection questions use only mapped evidence',
     (tester) async {
       for (final lang in ['ar', 'en']) {
@@ -48,7 +71,8 @@ void main() {
           ..responseFixture = {
             'topic': 'card_collections',
             'mode': 'free_evidence_templates',
-            'scope': 'active_default_branch',
+            'branch_id': 'test-branch',
+            'scope': 'selected_active_branch',
             'period': {'from': '2026-11-01', 'to': '2026-11-15'},
             'paid_provider_allowed': false,
             'execution_supported': false,
@@ -76,7 +100,7 @@ void main() {
               },
             ],
             'limitations': [
-              'active_default_branch_only',
+              'selected_active_branch_only',
               'gateway_fees_unavailable',
             ],
           };
@@ -245,11 +269,33 @@ void main() {
   test('shared validator preserves the bounded evidence contract', () {
     final data = fixture.answer('billing', '2026-11-01', '2026-11-15');
     expect(
-      validFreeOwnerEvidence(data, 'billing', '2026-11-01', '2026-11-15'),
+      validFreeOwnerEvidence(
+        data,
+        'billing',
+        '2026-11-01',
+        '2026-11-15',
+        'test-branch',
+      ),
       isTrue,
     );
     expect(
-      validFreeOwnerEvidence(data, 'stock', '2026-11-01', '2026-11-15'),
+      validFreeOwnerEvidence(
+        data,
+        'stock',
+        '2026-11-01',
+        '2026-11-15',
+        'test-branch',
+      ),
+      isFalse,
+    );
+    expect(
+      validFreeOwnerEvidence(
+        data,
+        'billing',
+        '2026-11-01',
+        '2026-11-15',
+        'another-branch',
+      ),
       isFalse,
     );
   });

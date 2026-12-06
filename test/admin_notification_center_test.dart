@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -70,7 +72,42 @@ class _Gateway implements AdminNotificationGateway {
   }
 }
 
+class _HangingGateway extends _Gateway {
+  int notificationReads = 0;
+  @override
+  Future<dynamic> rpc(String name, Map<String, dynamic> parameters) {
+    calls.add(name);
+    if (name == 'list_admin_notifications' && notificationReads++ == 0) {
+      return Completer<dynamic>().future.timeout(const Duration(seconds: 20));
+    }
+    return super.rpc(name, parameters);
+  }
+}
+
 void main() {
+  test('admin notification live listener accepts only content-free hints', () {
+    expect(
+      isAdminNotificationChangedHint({'kind': 'admin_notification_changed'}),
+      isTrue,
+    );
+    expect(
+      isAdminNotificationChangedHint({
+        'payload': {'kind': 'admin_notification_changed'},
+      }),
+      isTrue,
+    );
+    expect(
+      isAdminNotificationChangedHint({'kind': 'booking_changed'}),
+      isFalse,
+    );
+    expect(
+      isAdminNotificationChangedHint({
+        'payload': {'kind': 'admin_notification_changed', 'body': 'private'},
+      }),
+      isTrue,
+    );
+  });
+
   late SupabaseClient client;
   setUp(
     () => client = SupabaseClient('https://qa.example.supabase.co', 'anon'),
@@ -107,6 +144,35 @@ void main() {
     expect(find.text('غير مقروءة: 0'), findsOneWidget);
     tester.view.physicalSize = const Size(1440, 900);
     await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('a hung notification request can be retried', (tester) async {
+    final gateway = _HangingGateway();
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: AdminNotificationCenterScreen(
+          client: client,
+          role: 'employee',
+          gateway: gateway,
+        ),
+      ),
+    );
+    await tester.pump();
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    await tester.pump(const Duration(seconds: 20));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(
+      find.text('Notifications could not be refreshed. Pull to retry.'),
+      findsOneWidget,
+    );
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(find.text('New booking'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 

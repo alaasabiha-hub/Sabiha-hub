@@ -581,7 +581,9 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 30)),
         );
         await tester.pumpAndSettle();
-        if (find.textContaining('Print / Reprint').evaluate().isNotEmpty) break;
+        if (find.byKey(const ValueKey('invoice-reprint')).evaluate().isNotEmpty) {
+          break;
+        }
       }
       expect(
         tester
@@ -597,7 +599,7 @@ void main() {
       expect(paths, contains('/rest/v1/rpc/resolve_invoice_document'));
       expect(find.textContaining('Payment options & prices'), findsNothing);
       await tester.scrollUntilVisible(
-        find.textContaining('Print / Reprint'),
+        find.byKey(const ValueKey('invoice-reprint')),
         150,
         maxScrolls: 15,
         scrollable: find
@@ -608,7 +610,7 @@ void main() {
             .first,
       );
       await tester.pumpAndSettle();
-      expect(find.textContaining('Print / Reprint'), findsOneWidget);
+      expect(find.byKey(const ValueKey('invoice-reprint')), findsOneWidget);
       expect(tester.takeException(), isNull);
     },
   );

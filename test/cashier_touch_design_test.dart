@@ -32,6 +32,11 @@ void main() {
                           'name': 'تنظيف داخلي شامل للسيارة',
                           'name_en': 'Complete interior vehicle cleaning',
                           'price': 123.45,
+                          // Service tiles are enabled only when pricing has
+                          // been verified for the selected vehicle class.
+                          'vehicle_price_verified': true,
+                          'vehicle_price_available': true,
+                          'vehicle_class_code': 'sedan',
                         },
                       ],
                       categories: const [
@@ -52,13 +57,19 @@ void main() {
           ),
         );
         final target = find.byKey(const ValueKey('pos_item_one'));
-        expect(tester.getSize(target).height, greaterThanOrEqualTo(180));
-        final button = tester.widget<OutlinedButton>(target);
+        expect(tester.getSize(target).height, inInclusiveRange(104, 155));
+        final button = tester.widget<InkWell>(target);
+        expect(button.onTap, isNotNull);
         expect(
-          button.style!.backgroundColor!.resolve({}),
-          const Color(0xff071a36),
+          tester
+              .widget<Material>(
+                find
+                    .ancestor(of: target, matching: find.byType(Material))
+                    .first,
+              )
+              .color,
+          const Color(0xff10294c),
         );
-        expect(button.style!.shape!.resolve({}), isA<RoundedRectangleBorder>());
         await tester.tap(target);
         expect(tapped.single['item_id'], 'one');
         expect(tester.takeException(), isNull);

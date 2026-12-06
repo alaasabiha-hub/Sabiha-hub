@@ -18,7 +18,7 @@ Map<String, dynamic> document() => {
   'invoice_id': 'internal',
   'invoice_number': 'SH-INV-000007',
   'document_token': token,
-  'portal_origin': 'http://127.0.0.1:8501',
+  'portal_origin': 'https://sabiha-qa-invoices.example.test',
   'issued_at': '2026-11-14T10:00:00Z',
   'payment_status': 'unpaid',
   'payment_method': 'cash_on_receipt',
@@ -329,53 +329,51 @@ void main() {
       throwsFormatException,
     );
   });
-  testWidgets(
-    'Paste QR token uses typed reader and hides payment and reviews',
-    (t) async {
-      var typed = 0, review = 0;
-      final client = await widgetClient(t, (request) async {
-        final path = request.url.path;
-        if (path.endsWith('/list_invoice_documents')) return response([]);
-        if (path.endsWith('/resolve_invoice_document')) {
-          return response({'code': '42501', 'message': 'Unavailable'}, 403);
-        }
-        if (path.endsWith('/get_my_offline_invoice_by_token')) {
-          typed++;
-          return response(document());
-        }
-        review++;
-        return response({'can_review': false});
-      });
-      addTearDown(() async {
-        await t.pumpWidget(const SizedBox());
-        await t.runAsync(() => client.dispose());
-      });
-      await t.pumpWidget(
-        MaterialApp(home: InvoiceDocumentsScreen(client: client)),
-      );
-      await settle(t);
-      final field = find.byWidgetPredicate(
-        (w) =>
-            w is TextField &&
-            w.decoration?.labelText ==
-                'رمز الفاتورة أو رابط QR / Invoice token or QR link',
-      );
-      expect(field, findsOneWidget);
-      await t.ensureVisible(field);
-      await t.enterText(field, 'http://127.0.0.1:8501/?invoice=$token');
-      await t.testTextInput.receiveAction(TextInputAction.done);
-      await settle(t);
-      // The actual open button is also exercised if the input uses no submitted action.
-      if (typed == 0) {
-        await t.tap(find.text('فتح الفاتورة / Open Invoice'));
-        await settle(t);
+  testWidgets('Invoice register uses search and a separate QR scanner action', (
+    t,
+  ) async {
+    var typed = 0, review = 0;
+    final client = await widgetClient(t, (request) async {
+      if (request.url.path.endsWith('/list_invoice_documents')) {
+        return response([]);
       }
-      expect(typed, 1);
-      expect(review, 0);
-      expect(find.textContaining('Payment options & prices'), findsNothing);
-      expect(find.byType(InvoiceReviewPanel), findsNothing);
-    },
-  );
+      if (request.url.path.endsWith('/resolve_invoice_document')) {
+        return response({'code': '42501', 'message': 'Unavailable'}, 403);
+      }
+      typed++;
+      review++;
+      return response({'can_review': false});
+    });
+    addTearDown(() async {
+      await t.pumpWidget(const SizedBox());
+      await t.runAsync(() => client.dispose());
+    });
+    await t.pumpWidget(
+      MaterialApp(
+        home: InvoiceDocumentsScreen(client: client, role: 'owner'),
+      ),
+    );
+    await settle(t);
+    expect(
+      find.byWidgetPredicate(
+        (widget) =>
+            widget is TextField &&
+            (widget.decoration?.labelText?.contains('رقم الفاتورة') == true ||
+                widget.decoration?.labelText?.contains('Invoice number') ==
+                    true),
+      ),
+      findsOneWidget,
+    );
+    expect(find.byKey(const ValueKey('invoice-qr-scan')), findsOneWidget);
+    expect(
+      find.textContaining('رمز الفاتورة أو رابط QR / Invoice token or QR link'),
+      findsNothing,
+    );
+    expect(typed, 0);
+    expect(review, 0);
+    expect(find.textContaining('Payment options & prices'), findsNothing);
+    expect(find.byType(InvoiceReviewPanel), findsNothing);
+  });
   testWidgets('Typed PDF export reauthorizes and clears view after revoke', (
     t,
   ) async {
@@ -402,7 +400,7 @@ void main() {
       ),
     );
     await settle(t);
-    final download = find.text('تنزيل PDF مع QR / Download PDF with QR');
+    final download = find.byKey(const ValueKey('invoice-download-pdf'));
     await t.scrollUntilVisible(
       download,
       250,
@@ -488,7 +486,7 @@ void main() {
       expect(utf8.decode(bytes.take(4).toList()), '%PDF');
       expect(
         invoiceDocumentUrl(document()),
-        'http://127.0.0.1:8501/?invoice=$token',
+        'https://sabiha-qa-invoices.example.test/?invoice=$token',
       );
     },
   );
@@ -539,7 +537,7 @@ void main() {
         );
         expect(find.byType(InvoiceReviewPanel), findsOneWidget);
       } else {
-        final print = find.text('Print / reprint');
+        final print = find.byKey(const ValueKey('invoice-reprint'));
         await t.scrollUntilVisible(
           print,
           250,

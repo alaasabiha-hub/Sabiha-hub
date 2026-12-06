@@ -59,9 +59,18 @@ class Gateway implements DevicePrinterGateway {
 class Store extends PrinterDeviceStore {
   final values = <String, PrinterDevicePreference>{};
   int writes = 0;
+  bool autoPrint = false;
   @override
   Future<PrinterDevicePreference?> read(String actor, String branch) async =>
-      values['$actor:$branch'];
+      values['$actor:$branch'] == null
+      ? null
+      : PrinterDevicePreference(
+          values['$actor:$branch']!.profileId,
+          values['$actor:$branch']!.direct,
+          deviceIdentifier: values['$actor:$branch']!.deviceIdentifier,
+          paper: values['$actor:$branch']!.paper,
+          autoPrint: autoPrint,
+        );
   @override
   Future<void> save(
     String actor,
@@ -72,8 +81,24 @@ class Store extends PrinterDeviceStore {
     values['$actor:${target.branchId}'] = PrinterDevicePreference(
       target.profileId,
       direct,
+      deviceIdentifier: target.deviceIdentifier,
+      paper: target.paper,
+      autoPrint: autoPrint,
     );
   }
+
+  @override
+  Future<void> setAutoPrint(String actor, String branch, bool enabled) async {
+    autoPrint = enabled;
+  }
+
+  @override
+  Future<void> saveBridge(
+    String actor,
+    String branch,
+    String endpoint,
+    String token,
+  ) async {}
 }
 
 Future<void> host(
@@ -135,6 +160,14 @@ void main() {
               driver = routing.Driver();
           await host(tester, g, store, driver, language);
           expect(driver.directCalls + driver.dialogs, 0);
+          expect(
+            tester
+                .widget<SwitchListTile>(
+                  find.byKey(const ValueKey('invoice_device_auto_print')),
+                )
+                .value,
+            isFalse,
+          );
           await click(
             tester,
             field(
@@ -178,6 +211,7 @@ void main() {
           expect(store.writes, 1);
           expect(store.values['cashier-qa:$branch']!.profileId, second);
           expect(store.values['cashier-qa:$branch']!.direct, false);
+          expect(store.autoPrint, isFalse);
           expect(driver.directCalls + driver.dialogs, 0);
           expect(g.reads, 2);
           await host(tester, g, store, driver, language, key: UniqueKey());
@@ -187,6 +221,40 @@ void main() {
       );
     }
   }
+  testWidgets('automatic print preference persists with the device choice', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(1440, 1200);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final g = Gateway('cashier-qa'), store = Store(), driver = routing.Driver();
+    await host(tester, g, store, driver, 'en');
+    await click(
+      tester,
+      find.byKey(const ValueKey('invoice_device_auto_print')),
+    );
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('invoice_device_auto_print')),
+          )
+          .value,
+      isTrue,
+    );
+    await click(tester, find.text('Save device choice'));
+    expect(store.autoPrint, isTrue);
+    await host(tester, g, store, driver, 'en', key: UniqueKey());
+    expect(
+      tester
+          .widget<SwitchListTile>(
+            find.byKey(const ValueKey('invoice_device_auto_print')),
+          )
+          .value,
+      isTrue,
+    );
+    expect(driver.directCalls + driver.dialogs, 0);
+  });
   for (final language in ['ar', 'en']) {
     testWidgets(
       'printer test requires explicit confirmation and cancellation sends nothing $language',
@@ -252,7 +320,7 @@ void main() {
     expect(store.writes, 0);
     expect(driver.dialogs + driver.directCalls, 0);
   });
-  test('device default is one atomic value containing only profile UUID and direct mode', () async {
+  test('device default persists branch printer, paper and direct mode across PIN users', () async {
     SharedPreferences.setMockInitialValues({});
     final store = PrinterDeviceStore();
     final target = InvoicePrintTarget.fromProfile(records().first);
@@ -261,14 +329,16 @@ void main() {
     expect(prefs.getKeys().length, 1);
     final raw = prefs.getString(store.key('cashier-a', branch))!;
     expect(jsonDecode(raw), {
-      'version': 1,
+      'version': 2,
       'profile_id': first,
+      'device_identifier': 'printer://front',
+      'paper': 'A4',
       'direct': true,
+      'auto_print': false,
     });
     expect(raw, isNot(contains('Office')));
-    expect(raw, isNot(contains('printer://')));
     expect((await store.read('cashier-a', branch))!.direct, true);
-    expect(await store.read('cashier-b', branch), isNull);
+    expect((await store.read('cashier-b', branch))!.profileId, first);
     await prefs.setString(store.key('cashier-a', branch), 'corrupt');
     expect(await store.read('cashier-a', branch), isNull);
   });

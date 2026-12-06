@@ -460,12 +460,8 @@ class _LoyaltyPolicyScreenState extends State<LoyaltyPolicyScreen> {
                           const SizedBox(height: 8),
                           Text(
                             tr(
-                              api.visits == null
-                                  ? 'This saves eligibility policy for new bookings only. Automatic earning and redemption are not connected yet. No money conversion, invoice changes or legacy balance imports occur.'
-                                  : 'This saves eligibility for new bookings. Visit earning needs separate activation after worker verification. Redemption remains disabled; no money conversion, invoice changes or legacy balance imports occur.',
-                              api.visits == null
-                                  ? 'يحفظ هذا أهلية الحجوزات الجديدة فقط. الاحتساب والاستبدال التلقائي غير متصلين بعد. لا يوجد تحويل مالي أو تعديل فواتير أو استيراد أرصدة قديمة.'
-                                  : 'يحفظ أهلية الحجوزات الجديدة. يتطلب احتساب الزيارات تفعيلًا مستقلًا بعد التحقق من المعالج. الاستبدال غير مفعل؛ لا تحويل مالي أو تعديل فواتير أو استيراد أرصدة قديمة.',
+                              'This screen saves eligibility for new bookings only. Use the separate earning and redemption controls below to activate those paths; the server still checks each operation. This policy does not convert visits to cash, change an issued invoice, or import legacy balances.',
+                              'تحفظ هذه الشاشة أهلية الحجوزات الجديدة فقط. استخدم مفاتيح اكتساب النقاط واستبدالها المنفصلة أدناه لتفعيل كل مسار؛ ويظل الخادم يتحقق من كل عملية. هذه السياسة لا تحول الزيارات إلى نقد، ولا تعدل فاتورة صادرة، ولا تستورد أرصدة قديمة.',
                             ),
                           ),
                           if (data?['current'] != null)

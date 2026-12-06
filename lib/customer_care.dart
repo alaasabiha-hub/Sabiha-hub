@@ -98,6 +98,55 @@ List<String> complaintNext(String state) => switch (state) {
   _ => [],
 };
 
+const warrantyLabels = {
+  'submitted': 'مستلم',
+  'under_review': 'قيد المراجعة',
+  'awaiting_customer': 'بانتظار العميل',
+  'approved': 'تمت الموافقة',
+  'declined': 'غير مشمول',
+  'resolved': 'تمت المعالجة',
+  'closed': 'مغلق',
+};
+List<String> warrantyNext(String state) => switch (state) {
+  'submitted' => ['under_review'],
+  'under_review' => ['awaiting_customer', 'approved', 'declined'],
+  'awaiting_customer' => ['under_review', 'approved', 'declined'],
+  'approved' => ['resolved'],
+  'resolved' => ['closed'],
+  _ => [],
+};
+
+/// Mirrors the server's case-edit boundary so the interface does not offer an
+/// action that its RPC will reject. The server remains authoritative for
+/// branch membership and current assignment.
+bool canManageCustomerCareCase({
+  required String? role,
+  required String? actorId,
+  required Map<String, dynamic> caseRow,
+}) {
+  if (role == 'owner' || role == 'manager') return true;
+  return role == 'employee' &&
+      caseRow['case_kind'] != 'warranty' &&
+      actorId != null &&
+      actorId.isNotEmpty &&
+      caseRow['assigned_to'] == actorId;
+}
+
+Future<List<Map<String, dynamic>>> loadCustomerCareAssignmentStaff(
+  SupabaseClient client,
+  String branchId,
+) async {
+  final result = await client.rpc(
+    'customer_care_assignment_staff',
+    params: {'p_branch': branchId},
+  );
+  if (result is! List) return const [];
+  return result
+      .whereType<Map>()
+      .map((row) => Map<String, dynamic>.from(row))
+      .toList();
+}
+
 class ComplaintsScreen extends StatefulWidget {
   final SupabaseClient client;
   final String? role;
@@ -107,12 +156,11 @@ class ComplaintsScreen extends StatefulWidget {
 }
 
 class _ComplaintsScreenState extends State<ComplaintsScreen> {
-  List<Map<String, dynamic>> complaints = [],
-      bookings = [],
-      orders = [],
-      staff = [];
+  List<Map<String, dynamic>> complaints = [], bookings = [], orders = [];
+  final Map<String, List<Map<String, dynamic>>> assignmentStaffByBranch = {};
   bool loading = true, busy = false;
   String? error;
+  bool assignmentLoadFailed = false;
   String search = '';
   @override
   void initState() {
@@ -122,18 +170,42 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
 
   Future<void> load() async {
     try {
-      complaints = List<Map<String, dynamic>>.from(
+      final complaintsOnly = List<Map<String, dynamic>>.from(
         await widget.client
             .from('customer_complaints')
             .select()
             .order('created_at', ascending: false)
             .limit(100),
       );
+      final warrantyRequests = List<Map<String, dynamic>>.from(
+        await widget.client
+            .from('customer_warranty_requests')
+            .select()
+            .order('created_at', ascending: false)
+            .limit(100),
+      );
+      complaints =
+          [
+            ...complaintsOnly.map((row) => {...row, 'case_kind': 'complaint'}),
+            ...warrantyRequests.map(
+              (row) => {
+                ...row,
+                'complaint_id': row['warranty_request_id'],
+                'case_kind': 'warranty',
+              },
+            ),
+          ]..sort(
+            (a, b) =>
+                DateTime.parse(b['created_at'])
+                    .compareTo(DateTime.parse(a['created_at'])),
+          );
+      assignmentStaffByBranch.clear();
+      assignmentLoadFailed = false;
       if (widget.role == null) {
         bookings = List<Map<String, dynamic>>.from(
           await widget.client
               .from('bookings')
-              .select('id,service_name,booking_date'),
+              .select('id,service_name,booking_date,status'),
         );
         orders = List<Map<String, dynamic>>.from(
           await widget.client
@@ -141,12 +213,20 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
               .select('order_id,order_number'),
         );
       } else if (widget.role == 'owner' || widget.role == 'manager') {
-        staff = List<Map<String, dynamic>>.from(
-          await widget.client
-              .from('staff_profiles')
-              .select('user_id,full_name')
-              .eq('is_active', true),
-        );
+        final branchIds = <String>{
+          ...complaints.map((row) => row['branch_id']).whereType<String>(),
+        };
+        for (final branchId in branchIds) {
+          try {
+            assignmentStaffByBranch[branchId] =
+                await loadCustomerCareAssignmentStaff(widget.client, branchId);
+          } catch (_) {
+            // Keep the case queue available even if the optional assignment
+            // directory cannot load. The server still validates assignments.
+            assignmentStaffByBranch[branchId] = const [];
+            assignmentLoadFailed = true;
+          }
+        }
       }
       if (mounted) {
         setState(() {
@@ -294,17 +374,121 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
     await load();
   }
 
+  Future<void> createWarranty() async {
+    final completed = bookings
+        .where((b) => b['status'] == 'completed')
+        .toList();
+    if (completed.isEmpty) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('لا توجد خدمة مكتملة متاحة للمراجعة.')),
+      );
+      return;
+    }
+    String booking = completed.first['id'];
+    final details = TextEditingController();
+    final request = newOrderRequestId();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (c) => StatefulBuilder(
+        builder: (c, update) => AlertDialog(
+          title: const Text('طلب مراجعة ضمان'),
+          content: SizedBox(
+            width: 450,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const Text(
+                  'يُرسل الطلب للإدارة لمراجعة الحالة وفق السياسة المعتمدة. الإرسال لا يعني اعتماد التغطية.',
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: booking,
+                  items: completed
+                      .map(
+                        (b) => DropdownMenuItem(
+                          value: b['id'] as String,
+                          child: Text(
+                            '${b['service_name']} · ${b['booking_date']}',
+                            overflow: TextOverflow.ellipsis,
+                          ),
+                        ),
+                      )
+                      .toList(),
+                  onChanged: (value) => update(() => booking = value!),
+                ),
+                TextField(
+                  controller: details,
+                  maxLines: 4,
+                  maxLength: 3000,
+                  decoration: const InputDecoration(
+                    labelText: 'اشرح المشكلة (10 أحرف على الأقل)',
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(c, false),
+              child: const Text('إلغاء'),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(c, true),
+              child: const Text('إرسال للمراجعة'),
+            ),
+          ],
+        ),
+      ),
+    );
+    final text = details.text.trim();
+    details.dispose();
+    if (accepted != true) return;
+    setState(() => busy = true);
+    try {
+      final result = await widget.client.rpc(
+        'create_customer_warranty_request',
+        params: {'p_request': request, 'p_booking': booking, 'p_details': text},
+      );
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          SnackBar(content: Text('أُرسل طلب المراجعة ${result['reference']}')),
+        );
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(
+            content: Text(
+              'تعذر إرسال الطلب. تحقق من الخدمة المكتملة وإيصالها.',
+            ),
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
+    }
+    await load();
+  }
+
   Future<void> detail(Map<String, dynamic> complaint) async {
     try {
-      final events = await widget.client
-          .from('customer_complaint_events')
-          .select('status,note,created_at,is_internal')
-          .eq('complaint_id', complaint['complaint_id'])
-          .order('created_at');
+      final warranty = complaint['case_kind'] == 'warranty';
+      final events = warranty
+          ? await widget.client
+                .from('customer_warranty_request_events')
+                .select('status,note,created_at,is_internal')
+                .eq('warranty_request_id', complaint['warranty_request_id'])
+                .order('created_at')
+          : await widget.client
+                .from('customer_complaint_events')
+                .select('status,note,created_at,is_internal')
+                .eq('complaint_id', complaint['complaint_id'])
+                .order('created_at');
       final prefix = '${complaint['customer_id']}/${complaint['complaint_id']}';
-      final files = await widget.client.storage
-          .from('complaint-files')
-          .list(path: prefix);
+      final files = warranty
+          ? <dynamic>[]
+          : await widget.client.storage
+                .from('complaint-files')
+                .list(path: prefix);
       final urls = <String>[];
       for (final file in files) {
         if (file.id != null) {
@@ -331,7 +515,7 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
                   ...events.map(
                     (e) => ListTile(
                       title: Text(
-                        '${complaintLabels[e['status']]}${e['is_internal'] ? ' · داخلي' : ''}',
+                        '${(warranty ? warrantyLabels : complaintLabels)[e['status']] ?? e['status']}${e['is_internal'] ? ' · داخلي' : ''}',
                       ),
                       subtitle: Text('${e['note']}\n${e['created_at']}'),
                     ),
@@ -347,7 +531,7 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
                       child: Image.network(url, height: 180),
                     ),
                   ),
-                  if (widget.role == null)
+                  if (widget.role == null && !warranty)
                     OutlinedButton(
                       onPressed: () async {
                         try {
@@ -395,6 +579,8 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
   }
 
   Future<void> manage(Map<String, dynamic> f) async {
+    final warranty = f['case_kind'] == 'warranty';
+    final caseStaff = assignmentStaffByBranch[f['branch_id']] ?? const [];
     String status = f['status'];
     String? assigned = f['assigned_to'];
     bool internal = false;
@@ -409,19 +595,27 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
             children: [
               DropdownButtonFormField<String>(
                 initialValue: status,
-                items: [status, ...complaintNext(status)]
-                    .map(
-                      (s) => DropdownMenuItem(
-                        value: s,
-                        child: Text(complaintLabels[s]!),
-                      ),
-                    )
-                    .toList(),
+                items:
+                    [
+                          status,
+                          ...(warranty
+                              ? warrantyNext(status)
+                              : complaintNext(status)),
+                        ]
+                        .map(
+                          (s) => DropdownMenuItem(
+                            value: s,
+                            child: Text(
+                              (warranty ? warrantyLabels : complaintLabels)[s]!,
+                            ),
+                          ),
+                        )
+                        .toList(),
                 onChanged: (s) => update(() => status = s!),
               ),
-              if (staff.isNotEmpty)
+              if (caseStaff.isNotEmpty)
                 DropdownButtonFormField<String>(
-                  initialValue: staff.any((s) => s['user_id'] == assigned)
+                  initialValue: caseStaff.any((s) => s['user_id'] == assigned)
                       ? assigned
                       : null,
                   items: [
@@ -429,7 +623,7 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
                       value: null,
                       child: Text('بدون تكليف'),
                     ),
-                    ...staff.map(
+                    ...caseStaff.map(
                       (s) => DropdownMenuItem(
                         value: s['user_id'] as String,
                         child: Text(s['full_name']),
@@ -471,17 +665,31 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
     if (accepted != true) return;
     setState(() => busy = true);
     try {
-      await widget.client.rpc(
-        'update_customer_complaint',
-        params: {
-          'p_complaint': f['complaint_id'],
-          'p_expected': f['status'],
-          'p_status': status,
-          'p_assigned': assigned,
-          'p_note': text,
-          'p_internal': internal,
-        },
-      );
+      if (warranty) {
+        await widget.client.rpc(
+          'update_customer_warranty_request',
+          params: {
+            'p_request': f['warranty_request_id'],
+            'p_expected_status': f['status'],
+            'p_status': status,
+            'p_note': text,
+            'p_internal': internal,
+            'p_assigned': assigned,
+          },
+        );
+      } else {
+        await widget.client.rpc(
+          'update_customer_complaint',
+          params: {
+            'p_complaint': f['complaint_id'],
+            'p_expected': f['status'],
+            'p_status': status,
+            'p_assigned': assigned,
+            'p_note': text,
+            'p_internal': internal,
+          },
+        );
+      }
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -508,10 +716,24 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
       actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh))],
     ),
     floatingActionButton: widget.role == null
-        ? FloatingActionButton.extended(
-            onPressed: busy ? null : create,
-            icon: const Icon(Icons.add),
-            label: const Text('شكوى جديدة'),
+        ? Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              FloatingActionButton.extended(
+                heroTag: 'customer-warranty-request',
+                onPressed: busy ? null : createWarranty,
+                icon: const Icon(Icons.verified_outlined),
+                label: const Text('مراجعة ضمان'),
+              ),
+              const SizedBox(height: 10),
+              FloatingActionButton.extended(
+                heroTag: 'customer-complaint',
+                onPressed: busy ? null : create,
+                icon: const Icon(Icons.add),
+                label: const Text('شكوى جديدة'),
+              ),
+            ],
           )
         : null,
     body: loading
@@ -520,6 +742,17 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
             padding: const EdgeInsets.fromLTRB(16, 16, 16, 100),
             children: [
               if (error != null) Text(error!),
+              if (assignmentLoadFailed)
+                Text(
+                  customerText(
+                    context,
+                    'تعذر تحميل قائمة التكليف لبعض الفروع؛ يمكنك متابعة الحالات دون تغيير التكليف.',
+                    'The assignment list could not be loaded for some branches; cases remain available without changing assignments.',
+                  ),
+                  key: const ValueKey(
+                    'customer-care-assignment-directory-error',
+                  ),
+                ),
               if (busy) const LinearProgressIndicator(),
               TextField(
                 onChanged: (v) => setState(() => search = v),
@@ -531,14 +764,14 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
               ...complaints
                   .where(
                     (c) =>
-                        '${c['reference']} ${c['details']} ${complaintLabels[c['status']]}'
+                        '${c['reference']} ${c['details']} ${(c['case_kind'] == 'warranty' ? warrantyLabels : complaintLabels)[c['status']]}'
                             .contains(search),
                   )
                   .map(
                     (f) => Card(
                       child: ListTile(
                         title: Text(
-                          '${f['reference']} · ${complaintLabels[f['status']]}',
+                          '${f['reference']} · ${(f['case_kind'] == 'warranty' ? warrantyLabels : complaintLabels)[f['status']]}',
                         ),
                         subtitle: Text(
                           f['details'],
@@ -546,13 +779,18 @@ class _ComplaintsScreenState extends State<ComplaintsScreen> {
                           overflow: TextOverflow.ellipsis,
                         ),
                         onTap: () => detail(f),
-                        trailing: widget.role == null
-                            ? null
-                            : IconButton(
+                        trailing:
+                            canManageCustomerCareCase(
+                              role: widget.role,
+                              actorId: widget.client.auth.currentUser?.id,
+                              caseRow: f,
+                            )
+                            ? IconButton(
                                 tooltip: 'تسجيل إجراء',
                                 icon: const Icon(Icons.edit_note),
                                 onPressed: busy ? null : () => manage(f),
-                              ),
+                              )
+                            : null,
                       ),
                     ),
                   ),

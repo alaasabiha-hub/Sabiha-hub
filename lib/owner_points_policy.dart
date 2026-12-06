@@ -41,6 +41,7 @@ class SupabaseOwnerPointsGateway implements OwnerPointsGateway {
           'save_owner_mixed_points_verbal_policy',
           'decide_owner_mixed_points_refund_review',
           'save_owner_mixed_points_policy',
+          'set_owner_mixed_points_runtime',
         }.contains(name)) {
       throw StateError('Owner session unavailable');
     }
@@ -55,7 +56,7 @@ class SupabaseOwnerPointsGateway implements OwnerPointsGateway {
   }
 }
 
-/// Explicit, versioned future terms. This editor never activates earning or spending.
+/// Explicit, versioned branch terms and runtime controls.
 class OwnerPointsPolicyPanel extends StatefulWidget {
   const OwnerPointsPolicyPanel({
     super.key,
@@ -73,15 +74,23 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
   final rates = <String, TextEditingController>{};
   final eligible = <String>{}, earning = <String>{};
   final choices = <String, bool>{};
+  final runtimeReason = TextEditingController();
   StreamSubscription<void>? changes;
-  Map<String, dynamic>? data, pending;
+  Map<String, dynamic>? data, pending, runtimePending;
   int epoch = 0, version = 0;
   bool busy = true, invalid = false;
-  String? error, cancellation, refunded, basis;
+  bool earningEnabled = false, redemptionEnabled = false;
+  bool earningDraft = false, redemptionDraft = false;
+  String earningMode = 'per_completed_unit';
+  String? error, runtimeError, cancellation, refunded, basis;
+  List<String> activationBlockers = [], redemptionBlockers = [];
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String a, String e) => ar ? a : e;
   bool get active => mounted && !invalid && widget.gateway.current;
   bool get editable => active && !busy && pending == null;
+  bool get runtimeChanged =>
+      earningDraft != earningEnabled || redemptionDraft != redemptionEnabled;
+  bool get runtimeEditable => editable && runtimePending == null;
   List<Map<String, dynamic>> get catalog =>
       List<Map<String, dynamic>>.from(data?['catalog'] ?? []);
   String label(Map<String, dynamic> item) =>
@@ -132,6 +141,7 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
     earning.clear();
     choices.clear();
     cancellation = refunded = basis = null;
+    earningMode = 'per_completed_unit';
   }
 
   @override
@@ -139,6 +149,7 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
     epoch++;
     unawaited(changes?.cancel());
     clear();
+    runtimeReason.dispose();
     super.dispose();
   }
 
@@ -152,14 +163,27 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
         {'p_branch': widget.branch},
       );
       if (!active || generation != epoch) return;
-      if (result['earning_enabled'] != false ||
-          result['redemption_enabled'] != false ||
+      if (result['earning_enabled'] is! bool ||
+          result['redemption_enabled'] is! bool ||
           result['legacy_balance_conversion_supported'] != false) {
         throw StateError('Unexpected points capabilities');
       }
       clear();
       data = result;
       version = result['version'] as int;
+      earningEnabled = result['earning_enabled'] as bool;
+      redemptionEnabled = result['redemption_enabled'] as bool;
+      earningDraft = earningEnabled;
+      redemptionDraft = redemptionEnabled;
+      activationBlockers = List<String>.from(
+        result['activation_blockers'] ?? const <String>[],
+      );
+      redemptionBlockers = List<String>.from(
+        result['redemption_activation_blockers'] ?? activationBlockers,
+      );
+      runtimePending = null;
+      runtimeError = null;
+      runtimeReason.clear();
       final rules = Map<String, dynamic>.from(
         (result['current'] as Map?)?['rules'] ?? {},
       );
@@ -170,9 +194,19 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
         'minimum_invoice_egp',
         'maximum_discount_egp',
         'maximum_discount_percent',
+        'earning_percentage',
+        'maximum_earned_points_per_unit',
       ]) {
-        fields[k] = TextEditingController(text: rules[k]?.toString() ?? '');
+        final fallback = switch (k) {
+          'earning_percentage' => '0',
+          'maximum_earned_points_per_unit' => '1000000',
+          _ => '',
+        };
+        fields[k] = TextEditingController(
+          text: rules[k]?.toString() ?? fallback,
+        );
       }
+      earningMode = rules['earning_mode']?.toString() ?? 'per_completed_unit';
       fields['reason'] = TextEditingController();
       eligible.addAll(List<String>.from(rules['eligible_item_ids'] ?? []));
       for (final k in [
@@ -236,18 +270,21 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
         final rules = <String, dynamic>{
           'unit': 'reward_points_v1',
           'point_value_basis': basis,
+          'earning_mode': earningMode,
           ...choices,
           'eligible_item_ids': eligible.toList()..sort(),
-          'earning_rates': earning
-              .map(
-                (id) => {
-                  'item_id': id,
-                  'points_per_completed_unit': int.parse(
-                    digits(rates[id]!.text),
-                  ),
-                },
-              )
-              .toList(),
+          'earning_rates': earningMode == 'per_completed_unit'
+              ? earning
+                    .map(
+                      (id) => {
+                        'item_id': id,
+                        'points_per_completed_unit': int.parse(
+                          digits(rates[id]!.text),
+                        ),
+                      },
+                    )
+                    .toList()
+              : <Map<String, dynamic>>[],
           'cancellation': cancellation,
           'refunded_contribution': refunded,
         };
@@ -258,13 +295,15 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
           'minimum_invoice_egp',
           'maximum_discount_egp',
           'maximum_discount_percent',
+          'earning_percentage',
+          'maximum_earned_points_per_unit',
         ]) {
           final value = num.parse(digits(fields[k]!.text));
           if (!value.isFinite) throw const FormatException();
           rules[k] = value;
         }
         if (eligible.isEmpty ||
-            earning.isEmpty ||
+            (earningMode == 'per_completed_unit' && earning.isEmpty) ||
             basis == null ||
             cancellation == null ||
             refunded == null ||
@@ -299,8 +338,8 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
       );
       if (!active || generation != epoch) return;
       if (result['future_rules_saved'] != true ||
-          result['earning_enabled'] != false ||
-          result['redemption_enabled'] != false ||
+          result['earning_enabled'] != earningEnabled ||
+          result['redemption_enabled'] != redemptionEnabled ||
           result['legacy_balances_imported'] != false ||
           result['version'] != version + 1) {
         throw StateError('Invalid future policy receipt');
@@ -324,6 +363,130 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
       }
     } finally {
       if (active && generation == epoch) setState(() => busy = false);
+    }
+  }
+
+  String blockerText(String code) {
+    final labels = <String, (String, String)>{
+      'redemption_requires_earning': (
+        'يجب تشغيل الاكتساب قبل الاستبدال.',
+        'Earning must be enabled before redemption.',
+      ),
+      'points_policy_missing': (
+        'احفظ شروط النقاط لهذا الفرع أولًا.',
+        'Save point terms for this branch first.',
+      ),
+      'tax_registration_unreviewed': (
+        'حالة التسجيل الضريبي لهذا الفرع غير معتمدة بعد.',
+        'This branch tax registration status has not been reviewed.',
+      ),
+      'tax_defaults_unreviewed': (
+        'إعداد العرض الضريبي لهذا الفرع غير مكتمل.',
+        'This branch tax display settings are incomplete.',
+      ),
+      'eligible_tax_classifications_pending': (
+        'يجب مراجعة التصنيف الضريبي لكل صنف مؤهل قبل التفعيل.',
+        'Review tax classification for every eligible item before activation.',
+      ),
+      'customer_consent_policy_not_enabled': (
+        'احفظ سياسة موافقة العميل قبل تفعيل الاستبدال.',
+        'Save the customer consent policy before enabling redemption.',
+      ),
+      'release_live_redemption_holds_first': (
+        'توجد نقاط محجوزة؛ سوِّ الحجوزات قبل إيقاف الاستبدال.',
+        'Points are reserved; resolve those holds before disabling redemption.',
+      ),
+      'points_earning_rate_zero': (
+        'حدد معدل اكتساب أكبر من صفر قبل التشغيل.',
+        'Set an earning rate above zero before activation.',
+      ),
+    };
+    final label = labels[code];
+    return label == null ? code : t(label.$1, label.$2);
+  }
+
+  Future<void> saveRuntime() async {
+    if (!active || busy || data == null) return;
+    if (redemptionDraft && !earningDraft) {
+      setState(() => runtimeError = blockerText('redemption_requires_earning'));
+      return;
+    }
+    final reason = runtimeReason.text.trim();
+    if (reason.length < 5) {
+      setState(
+        () => runtimeError = t(
+          'اكتب سببًا واضحًا لتغيير حالة الولاء.',
+          'Enter a reason for changing loyalty status.',
+        ),
+      );
+      return;
+    }
+    final requestPayload = <String, dynamic>{
+      'p_request': newOrderRequestId(),
+      'p_branch': widget.branch,
+      'p_earning_enabled': earningDraft,
+      'p_redemption_enabled': redemptionDraft,
+      'p_reason': reason,
+    };
+    runtimePending ??= requestPayload;
+    setState(() {
+      busy = true;
+      runtimeError = null;
+    });
+    try {
+      final result = await widget.gateway.call(
+        'set_owner_mixed_points_runtime',
+        runtimePending!,
+      );
+      if (!active) return;
+      if (result['applied'] != true) {
+        final blockers = List<String>.from(result['blockers'] ?? const []);
+        final actualEarning = result['earning_enabled'];
+        final actualRedemption = result['redemption_enabled'];
+        if (result['branch_id'] != widget.branch ||
+            actualEarning is! bool ||
+            actualRedemption is! bool) {
+          throw StateError('Invalid blocked runtime receipt');
+        }
+        runtimePending = null;
+        // A rejected runtime change is a confirmed server response. Restore
+        // the switches to the persisted branch state so the UI cannot imply
+        // that a blocked activation took effect.
+        earningEnabled = actualEarning;
+        redemptionEnabled = actualRedemption;
+        earningDraft = actualEarning;
+        redemptionDraft = actualRedemption;
+        runtimeReason.clear();
+        runtimeError = blockers.isEmpty
+            ? t(
+                'لم تُطبق حالة الولاء. أعد تحميل إعدادات الفرع.',
+                'Loyalty status was not applied. Reload this branch settings.',
+              )
+            : blockers.map(blockerText).join(' ');
+        activationBlockers = blockers;
+        redemptionBlockers = blockers;
+        setState(() {});
+        return;
+      }
+      if (result['branch_id'] != widget.branch ||
+          result['earning_enabled'] != earningDraft ||
+          result['redemption_enabled'] != redemptionDraft) {
+        throw StateError('Branch runtime receipt mismatch');
+      }
+      runtimePending = null;
+      runtimeReason.clear();
+      await load();
+    } catch (_) {
+      if (active) {
+        setState(
+          () => runtimeError = t(
+            'تعذر تأكيد الحفظ. أعد المحاولة بنفس الطلب دون تغيير القيم.',
+            'The save is unconfirmed. Retry the same request without changing values.',
+          ),
+        );
+      }
+    } finally {
+      if (active) setState(() => busy = false);
     }
   }
 
@@ -369,6 +532,113 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
           if (error != null) Text(error!),
           if (data != null && active) ...[
             Text(t('نسخة الشروط: $version', 'Terms version: $version')),
+            Card(
+              key: const ValueKey('points_runtime_controls'),
+              color: const Color(0xfff4f7fb),
+              child: Padding(
+                padding: const EdgeInsets.all(12),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      t('تشغيل نقاط هذا الفرع', 'This branch loyalty status'),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      t(
+                        'الإعدادات خاصة بهذا الفرع. لا يبدأ الاكتساب إلا بعد خدمة مكتملة ودفع مؤكد، ويوقف الخادم الاستبدال إذا أصبحت مراجعة الضرائب أو موافقة العميل غير مكتملة.',
+                        'These settings apply only to this branch. Earning requires completed service and confirmed payment; redemption fails closed if tax review or customer consent is no longer valid.',
+                      ),
+                    ),
+                    SwitchListTile(
+                      key: const ValueKey('points_earning_enabled'),
+                      contentPadding: EdgeInsets.zero,
+                      value: earningDraft,
+                      onChanged:
+                          runtimeEditable &&
+                              (!activationBlockers.isNotEmpty || earningDraft)
+                          ? (value) => setState(() {
+                              earningDraft = value;
+                              if (!value) redemptionDraft = false;
+                              runtimeError = null;
+                            })
+                          : null,
+                      title: Text(
+                        t('تفعيل اكتساب النقاط', 'Enable point earning'),
+                      ),
+                    ),
+                    SwitchListTile(
+                      key: const ValueKey('points_redemption_enabled'),
+                      contentPadding: EdgeInsets.zero,
+                      value: redemptionDraft,
+                      onChanged:
+                          runtimeEditable &&
+                              (!redemptionBlockers.isNotEmpty ||
+                                  redemptionDraft)
+                          ? (value) {
+                              if (value && !earningDraft) {
+                                setState(
+                                  () => runtimeError = blockerText(
+                                    'redemption_requires_earning',
+                                  ),
+                                );
+                                return;
+                              }
+                              setState(() {
+                                redemptionDraft = value;
+                                runtimeError = null;
+                              });
+                            }
+                          : null,
+                      title: Text(
+                        t('تفعيل استبدال النقاط', 'Enable point redemption'),
+                      ),
+                    ),
+                    if (activationBlockers.isNotEmpty ||
+                        redemptionBlockers.isNotEmpty)
+                      Padding(
+                        padding: const EdgeInsets.symmetric(vertical: 6),
+                        child: Text(
+                          [
+                            ...activationBlockers,
+                            ...redemptionBlockers.where(
+                              (code) => !activationBlockers.contains(code),
+                            ),
+                          ].map(blockerText).join(' '),
+                          key: const ValueKey('points_activation_blockers'),
+                        ),
+                      ),
+                    TextField(
+                      key: const ValueKey('points_runtime_reason'),
+                      controller: runtimeReason,
+                      enabled: runtimeEditable,
+                      maxLength: 500,
+                      decoration: InputDecoration(
+                        labelText: t(
+                          'سبب تغيير الحالة',
+                          'Reason for status change',
+                        ),
+                      ),
+                    ),
+                    if (runtimeError != null)
+                      Text(
+                        runtimeError!,
+                        key: const ValueKey('points_runtime_error'),
+                      ),
+                    FilledButton(
+                      key: const ValueKey('points_save_runtime'),
+                      onPressed:
+                          editable && (runtimeChanged || runtimePending != null)
+                          ? saveRuntime
+                          : null,
+                      child: Text(
+                        t('حفظ حالة نقاط الفرع', 'Save branch loyalty status'),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             Wrap(
               spacing: 16,
               runSpacing: 12,
@@ -403,8 +673,55 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
                   'أقصى نسبة خصم %',
                   'Maximum discount %',
                 ),
+                number(
+                  'maximum_earned_points_per_unit',
+                  'حد النقاط المكتسبة لكل خدمة',
+                  'Maximum earned points per service',
+                ),
               ],
             ),
+            DropdownButtonFormField<String>(
+              key: const ValueKey('points_earning_mode'),
+              initialValue: earningMode,
+              isExpanded: true,
+              decoration: InputDecoration(
+                labelText: t('طريقة اكتساب النقاط', 'Point earning method'),
+              ),
+              items: [
+                DropdownMenuItem(
+                  value: 'per_completed_unit',
+                  child: Text(
+                    t('عدد لكل خدمة مكتملة', 'Points per completed service'),
+                  ),
+                ),
+                DropdownMenuItem(
+                  value: 'percentage_of_paid_service',
+                  child: Text(
+                    t(
+                      'نسبة من قيمة الخدمة المدفوعة',
+                      'Percentage of paid service value',
+                    ),
+                  ),
+                ),
+              ],
+              onChanged: editable
+                  ? (value) =>
+                        setState(() => earningMode = value ?? earningMode)
+                  : null,
+            ),
+            if (earningMode == 'percentage_of_paid_service') ...[
+              number(
+                'earning_percentage',
+                'نسبة الاكتساب من قيمة الخدمة المدفوعة %',
+                'Earning percentage of paid service value %',
+              ),
+              Text(
+                t(
+                  'تحوّل النسبة إلى نقاط وفق قيمة النقطة المحددة، وتُقرب لأسفل وتخضع للحد الأقصى لكل خدمة.',
+                  'The percentage converts to points using the configured point value, rounds down, and is capped per service.',
+                ),
+              ),
+            ],
             DropdownButtonFormField<String>(
               key: const ValueKey('points_value_basis'),
               initialValue: basis,
@@ -497,44 +814,45 @@ class _OwnerPointsPolicyPanelState extends State<OwnerPointsPolicyPanel> {
                 ),
               ],
             ),
-            ExpansionTile(
-              title: Text(
-                t(
-                  'النقاط لكل وحدة خدمة مكتملة ومدفوعة',
-                  'Points per completed and paid service unit',
-                ),
-              ),
-              children: [
-                for (final row in catalog.where(
-                  (r) => r['item_type'] == 'service',
-                ))
-                  Column(
-                    children: [
-                      CheckboxListTile(
-                        value: earning.contains(row['item_id']),
-                        onChanged: editable
-                            ? (v) => setState(
-                                () => v!
-                                    ? earning.add(row['item_id'])
-                                    : earning.remove(row['item_id']),
-                              )
-                            : null,
-                        title: Text(label(row)),
-                      ),
-                      if (earning.contains(row['item_id']))
-                        TextField(
-                          key: ValueKey('points_rate_${row['item_id']}'),
-                          controller: rates[row['item_id']],
-                          enabled: editable,
-                          keyboardType: TextInputType.number,
-                          decoration: InputDecoration(
-                            labelText: t('عدد النقاط', 'Number of points'),
-                          ),
-                        ),
-                    ],
+            if (earningMode == 'per_completed_unit')
+              ExpansionTile(
+                title: Text(
+                  t(
+                    'النقاط لكل وحدة خدمة مكتملة ومدفوعة',
+                    'Points per completed and paid service unit',
                   ),
-              ],
-            ),
+                ),
+                children: [
+                  for (final row in catalog.where(
+                    (r) => r['item_type'] == 'service',
+                  ))
+                    Column(
+                      children: [
+                        CheckboxListTile(
+                          value: earning.contains(row['item_id']),
+                          onChanged: editable
+                              ? (v) => setState(
+                                  () => v!
+                                      ? earning.add(row['item_id'])
+                                      : earning.remove(row['item_id']),
+                                )
+                              : null,
+                          title: Text(label(row)),
+                        ),
+                        if (earning.contains(row['item_id']))
+                          TextField(
+                            key: ValueKey('points_rate_${row['item_id']}'),
+                            controller: rates[row['item_id']],
+                            enabled: editable,
+                            keyboardType: TextInputType.number,
+                            decoration: InputDecoration(
+                              labelText: t('عدد النقاط', 'Number of points'),
+                            ),
+                          ),
+                      ],
+                    ),
+                ],
+              ),
             DropdownButtonFormField<String>(
               initialValue: cancellation,
               isExpanded: true,

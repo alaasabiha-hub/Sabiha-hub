@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -14,7 +16,14 @@ class OwnerBusinessInsightsScreen extends StatefulWidget {
 
 class _InsightsState extends State<OwnerBusinessInsightsScreen> {
   Map<String, dynamic>? report;
+  Map<String, dynamic>? staffEvidence;
   String? error;
+  bool staffEvidenceUnavailable = false;
+  int _loadGeneration = 0;
+  String? selectedBranchId;
+  List<Map<String, String>> branches = const [];
+  String? _actorId;
+  StreamSubscription<AuthState>? _authSubscription;
   DateTime from = DateTime.now().subtract(const Duration(days: 30)),
       to = DateTime.now();
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
@@ -36,31 +45,127 @@ class _InsightsState extends State<OwnerBusinessInsightsScreen> {
   @override
   void initState() {
     super.initState();
+    _actorId = widget.client.auth.currentUser?.id;
+    _authSubscription = widget.client.auth.onAuthStateChange.listen((_) {
+      final next = widget.client.auth.currentUser?.id;
+      if (next == _actorId) return;
+      _actorId = next;
+      _loadGeneration++;
+      if (mounted) {
+        setState(() {
+          report = null;
+          staffEvidence = null;
+          staffEvidenceUnavailable = false;
+          branches = const [];
+          selectedBranchId = null;
+          error = 'denied';
+        });
+      }
+    });
     load();
   }
 
+  @override
+  void dispose() {
+    _loadGeneration++;
+    _authSubscription?.cancel();
+    super.dispose();
+  }
+
   Future<void> load() async {
+    final generation = ++_loadGeneration;
+    final actor = widget.client.auth.currentUser?.id;
     setState(() {
       report = null;
+      staffEvidence = null;
+      staffEvidenceUnavailable = false;
       error = null;
     });
     try {
+      if (branches.isEmpty) {
+        branches = await SupabaseFreeOwnerAssistantGateway(widget.client)
+            .activeBranches();
+      }
+      if (!mounted ||
+          generation != _loadGeneration ||
+          widget.client.auth.currentUser?.id != actor) {
+        return;
+      }
+      selectedBranchId ??=
+          branches
+              .where((branch) => branch['default'] == 'true')
+              .firstOrNull?['id'] ??
+          branches.firstOrNull?['id'];
+      final branch = selectedBranchId;
+      if (branch == null) throw StateError('No active branch');
       final result = Map<String, dynamic>.from(
         await widget.client.rpc(
-          'get_owner_business_insights',
-          params: {'p_from': day(from), 'p_to': day(to)},
+          'get_owner_business_insights_for_branch',
+          params: {'p_branch': branch, 'p_from': day(from), 'p_to': day(to)},
         ) as Map,
       );
-      if (mounted) setState(() => report = result);
+      if (result['branch_id'] != branch ||
+          result['scope'] != 'selected_active_branch') {
+        throw const FormatException('Branch evidence scope mismatch');
+      }
+      if (mounted &&
+          generation == _loadGeneration &&
+          widget.client.auth.currentUser?.id == actor) {
+        setState(() => report = result);
+      } else {
+        return;
+      }
     } catch (e) {
-      if (mounted) {
+      if (mounted &&
+          generation == _loadGeneration &&
+          widget.client.auth.currentUser?.id == actor) {
         setState(
           () => error = e is PostgrestException && e.code == '42501'
               ? 'denied'
               : 'load',
         );
       }
+      return;
     }
+    try {
+      final result = Map<String, dynamic>.from(
+        await widget.client.rpc(
+          'get_owner_employee_service_evidence_for_branch',
+          params: {
+            'p_branch': selectedBranchId,
+            'p_from': day(from),
+            'p_to': day(to),
+          },
+        ) as Map,
+      );
+      if (result['branch_id'] != selectedBranchId ||
+          result['scope'] != 'selected_active_branch') {
+        throw const FormatException('Branch employee scope mismatch');
+      }
+      if (mounted &&
+          generation == _loadGeneration &&
+          widget.client.auth.currentUser?.id == actor) {
+        setState(() => staffEvidence = result);
+      }
+    } catch (_) {
+      if (mounted &&
+          generation == _loadGeneration &&
+          widget.client.auth.currentUser?.id == actor) {
+        setState(() => staffEvidenceUnavailable = true);
+      }
+    }
+  }
+
+  Future<void> selectBranch(String? branch) async {
+    if (branch == null || branch == selectedBranchId) return;
+    setState(() {
+      selectedBranchId = branch;
+      report = null;
+      staffEvidence = null;
+      staffEvidenceUnavailable = false;
+      error = null;
+    });
+    await load();
   }
 
   Future<void> filter() async {
@@ -142,10 +247,26 @@ class _InsightsState extends State<OwnerBusinessInsightsScreen> {
                           key: const ValueKey('owner-insights-period'),
                         ),
                       ),
+                      DropdownButtonFormField<String>(
+                        key: const ValueKey('owner-insights-branch'),
+                        initialValue: selectedBranchId,
+                        decoration: InputDecoration(
+                          labelText: t('الفرع', 'Branch'),
+                        ),
+                        items: branches
+                            .map(
+                              (branch) => DropdownMenuItem<String>(
+                                value: branch['id'],
+                                child: Text(ar ? branch['ar']! : branch['en']!),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: (value) => selectBranch(value),
+                      ),
                       Text(
                         t(
-                          'النطاق: الفرع الافتراضي النشط فقط. الفواتير حسب الإصدار؛ النقد حسب حركة التحصيل؛ الحجوزات حسب الموعد.',
-                          'Scope: active default branch only. Invoices use issue dates; cash uses event dates; bookings use appointment dates.',
+                          'النطاق: الفرع النشط المحدد. الفواتير حسب الإصدار؛ النقد حسب حركة التحصيل؛ الحجوزات حسب الموعد.',
+                          'Scope: selected active branch. Invoices use issue dates; cash uses event dates; bookings use appointment dates.',
                         ),
                       ),
                       Text(
@@ -206,8 +327,10 @@ class _InsightsState extends State<OwnerBusinessInsightsScreen> {
                             ),
                           ),
                         ),
+                      _staffEvidenceSection(),
                       FreeOwnerAssistantPanel(
                         client: widget.client,
+                        selectedBranchId: selectedBranchId,
                         from: from,
                         to: to,
                       ),
@@ -231,6 +354,72 @@ class _InsightsState extends State<OwnerBusinessInsightsScreen> {
                     ],
                   ),
           ),
+        ),
+      ),
+    );
+  }
+
+  Widget _staffEvidenceSection() {
+    final employees = (staffEvidence?['employees'] as List? ?? [])
+        .map((row) => Map<String, dynamic>.from(row as Map))
+        .toList();
+    return Card(
+      key: const ValueKey('owner-staff-service-evidence'),
+      child: Padding(
+        padding: const EdgeInsets.all(16),
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Text(
+              t(
+                'أدلة الخدمات والتقييمات حسب الموظف',
+                'Employee service evidence',
+              ),
+              style: Theme.of(context).textTheme.titleMedium,
+            ),
+            Text(
+              t(
+                'الفرع: ${staffEvidence?['branch_name_ar'] ?? '—'}',
+                'Branch: ${staffEvidence?['branch_name_en'] ?? '—'}',
+              ),
+            ),
+            Text(
+              t(
+                'عدد الخدمات هو مواعيد مكتملة مسندة، وليس تقييمًا للإنتاجية أو إثباتًا للمسؤولية المنفردة. التقييمات اختيارية، ويُخفى المتوسط عند أقل من 3.',
+                'Counts are completed assigned bookings, not productivity or proof of sole responsibility. Reviews are voluntary; averages are suppressed below 3.',
+              ),
+            ),
+            if (staffEvidenceUnavailable)
+              Text(
+                t(
+                  'الأدلة غير متاحة لهذه الجلسة',
+                  'Evidence unavailable for this session',
+                ),
+              )
+            else if (staffEvidence == null)
+              const LinearProgressIndicator()
+            else if (employees.isEmpty)
+              Text(
+                t(
+                  'لا يوجد موظفون نشطون في هذا الفرع',
+                  'No active employees in this branch',
+                ),
+              )
+            else
+              for (final employee in employees)
+                ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: Text('${employee['employee_name']}'),
+                  subtitle: Text(
+                    '${t('مواعيد مكتملة مسندة', 'Assigned completed bookings')}: ${employee['assigned_completed_services']} · ${t('التقييمات', 'Reviews')}: ${employee['review_count']}',
+                  ),
+                  trailing: Text(
+                    employee['average_stars'] == null
+                        ? t('عينة غير كافية', 'Insufficient sample')
+                        : '${employee['average_stars']} ★',
+                  ),
+                ),
+          ],
         ),
       ),
     );

@@ -47,10 +47,12 @@ class WalkInReceptionDetailsScreen extends StatelessWidget {
     required this.client,
     required this.role,
     required this.visit,
+    this.onInspection,
   });
   final SupabaseClient client;
   final String role;
   final Map<String, dynamic> visit;
+  final VoidCallback? onInspection;
 
   @override
   Widget build(BuildContext context) {
@@ -86,6 +88,15 @@ class WalkInReceptionDetailsScreen extends StatelessWidget {
           ),
           Text('${t('المبلغ', 'Amount')}: ${visit['amount_due'] ?? '—'} EGP'),
           const SizedBox(height: 16),
+          if (onInspection != null)
+            OutlinedButton.icon(
+              key: const ValueKey('walk_in_vehicle_inspection'),
+              icon: const Icon(Icons.fact_check_outlined),
+              label: Text(
+                t('فحص السيارة والصور والتوقيع', 'Vehicle photos & signature'),
+              ),
+              onPressed: onInspection,
+            ),
           if (visit['invoice_token'] is String &&
               (visit['invoice_token'] as String).isNotEmpty)
             FilledButton.icon(

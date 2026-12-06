@@ -9,7 +9,7 @@ import 'printer_device_settings_test.dart' as settings;
 void main() {
   for (final lang in ['ar', 'en']) {
     testWidgets(
-      'explicit diagnostic confirmation uses unified injected driver $lang',
+      'diagnostic confirmation never falls back to browser/OS dialogs $lang',
       (tester) async {
         tester.view.physicalSize = const Size(1440, 1200);
         tester.view.devicePixelRatio = 1;
@@ -19,7 +19,8 @@ void main() {
             store = settings.Store(),
             driver = routing.Driver();
         final bytes = Uint8List.fromList(
-          '%PDF-1.7\nQA dispatch only'.codeUnits,
+          '%PDF-1.7\n1 0 obj << /Type /Page /MediaBox [0 0 595.276 841.89] >> endobj\n'
+              .codeUnits,
         );
         await settings.host(
           tester,
@@ -41,16 +42,16 @@ void main() {
           tester,
           find.text(lang == 'ar' ? 'طباعة الاختبار' : 'Print test'),
         );
-        expect(driver.dialogs, 1);
+        expect(driver.dialogs, 0);
         expect(driver.directCalls, 0);
-        expect(driver.bytes, same(bytes));
+        expect(driver.bytes, isNull);
         expect(gateway.reads, 2);
         expect(store.writes, 0);
         expect(
           find.text(
             lang == 'ar'
-                ? 'أُرسلت الصفحة إلى خدمة النظام؛ لم يُتحقق من خروج الورق.'
-                : 'Page submitted to OS service; physical output is not verified.',
+                ? 'خدمة الطباعة أو الاتصال المحدد غير متاحين على هذا الجهاز.'
+                : 'Print service or selected connection is unavailable on this device.',
           ),
           findsOneWidget,
         );

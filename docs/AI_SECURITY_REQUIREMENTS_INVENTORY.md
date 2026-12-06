@@ -1,5 +1,55 @@
 # Latest scoped evidence — 15 November 2026
 
+## Superseding update — service delay/complaint analysis and action boundary — 27 November 2026
+
+The assistant now includes an owner-only, branch-selected comparison of
+recorded appointment start delay and complaint rate per completed service, with
+equal windows, minimum-five sample gating, bilingual UI, and non-personal
+schedule/team/feedback recommendations. It reads no complaint narrative and
+does not rank employees or infer causation. The data function is deployed to
+isolated QA behind authenticated owner checks, and the client cannot execute
+the private calculation directly.
+
+The supported "automatic" behavior for this slice is deterministic analysis
+and presentation of safe review suggestions. No assistant action executor
+exists. Financial decisions, prices, payroll, discounts, permissions, and
+campaign dispatch remain unavailable to AI automation and continue through
+their existing explicit owner-approved workflows. Local checks are PGlite
+143/143, Deno 96/96, Flutter 26/26, and focused analysis clean; authenticated
+owner acceptance over sufficiently populated QA records remains pending. QA
+Security Advisor counts are 322 private RLS informational findings, 23 public
+authenticated-definer warnings, and one password-protection warning; none
+references the new function. This update does not claim overall AI-module
+completion or a project-wide hours estimate.
+
+## Superseding implementation update — 27 November 2026
+
+The approved requirements and mapping below remain the source of scope, but
+their November 15 implementation labels are historical. Current code evidence
+now includes branch-scoped transaction risk review (discount/refund/till and
+other recorded anomaly signals), evidence-gated 7/30/90-day cash-flow views,
+What-if, daily owner report, SKU-level replenishment suggestions, staffing
+demand review, customer lifecycle segments, and bilingual evidence-based owner
+assistant flows. These are deterministic summaries and review prompts, not a
+general-purpose or causal AI model; sparse/incomplete data must remain
+unavailable. No new paid AI service was introduced. Local synthetic tests cover
+the supported calculations; authenticated owner review against populated QA
+records remains acceptance work. See the current checkpoint in
+`docs/IMPLEMENTATION_STATUS.md`; do not use the older rows below as the current
+implementation state where they conflict.
+
+Security Advisor on isolated QA after the latest offline-loyalty migration
+reports 320 private-schema RLS/no-policy informational findings, 23 public
+`SECURITY DEFINER` functions callable by authenticated users, and one disabled
+Auth leaked-password-protection setting. The two new private loyalty tables
+intentionally have no direct grants. The 23 public functions all deny `anon`
+and use the fixed `search_path=pg_catalog`; reviewed actor-bound customer and
+cashier paths use `auth.uid()` or the active paired cashier/PIN context. No
+blanket privilege revocation is justified by this advisory alone. Enable leaked
+password protection through the authorized Supabase Auth settings workflow;
+the connected Supabase tools do not expose that setting, and production settings
+were not changed.
+
 This supersedes stale statuses below only for these exact scopes. Core actual AR/EN work/queue/capacity/history PDF/QR journeys, two-session offline earning/refund/reservations, and recovery request/review/notification journeys have accepted named proofs in PROJECT_HANDOFF.md. Do not repeat them without affected source changes.
 
 All three known legacy AI provider paths are free-only. Nine bounded evidence topics, owner Flutter integration and actual local Edge authorization passed; no general chat, prediction or causal-analysis claim. Owner health screen observes actual loyalty worker execution and reports nine other areas as not checked; it is not an all-system security/financial approval.
@@ -35,21 +85,21 @@ Inbox transport and independent wallet READ consent components are local-tested/
 | 2: no paid AI | **Partial; existing provider paths conflict with the new constraint.** `owner_business_insights` is free deterministic SQL. Existing optional `owner-evidence-advisor` and `ask-business-documents` handlers call OpenAI when credentials/configuration permit; do not enable either for this requirement. | `supabase/migrations/20261114120014_owner_business_insights.sql`; provider code in both Edge handlers. `runtime/resume-ai-advisor-http-proof.json`: all_passed, provider_network_allowed:false, quota unchanged. This proves disabled/auth behavior, not free model capability. No provider keys, billing or local model resource purchase authorized. |
 | 3: automatic analysis / owner chat / proposals | **Partial dashboard; automatic modes and free chat/action workflow unimplemented.** Existing manually selected-period evidence view and fixed stock/sample warnings can be reused. | `lib/owner_business_insights.dart`; `runtime/owner-business-insights-ui-tests.log` four passes, SQL log explicitly proves provenance/PII/role denial and no profit/forecast. No scheduled analytical consumer/daily report or bounded bilingual question router found. |
 | 4 + 15: financial monitor / manipulation and error detection | **Partial; deterministic transaction safeguards tested.** Existing cashier expected-vs-actual cash, confirmed cash vs unverified electronic distinctions, refund matching, idempotent payments, immutable issued terms, payroll snapshots and per-worker pre-discount commissions are reusable. | `20261113052039_cashier_shifts_and_payments.sql`, `20261114101954_canonical_hr_payroll.sql`, typed Walk-in migration172315. `runtime/hr-payroll-e2e.log` explicit PASS and old-row hash preservation; `runtime/walkin-financial-concurrency-proof.json` all_passed, payment/cancel races and exact counter changes. No integrated unusual-discount/refund/expense/payroll-change rule alerts, thresholds, periodic comparison or neutral owner case-review inbox found. Guarding a transaction is not anomaly detection. |
-| 5: congestion/staffing forecasting | **Unimplemented forecast; Partial operational inputs.** Branch hours/resources, booking/Walk-in shared occupancy and timestamped work are inputs, not predictions. | Source: branch/capacity045438, shared resource183930/work185821/context194453, `docs/WALK_IN_SHARED_CAPACITY_WORK_PLAN.md`. Current actual browser acceptance is still ongoing; no model backtest, forecast-vs-actual confidence, shift staffing recommendation or bottleneck trend proof found. Do not infer staff productivity from booking count. |
-| 6: cash/profit forecast 7/30/90 days | **Unimplemented; external business-input dependency.** No scenario forecast engine found. | Evidence RPC explicitly returns `actual_profit:null, forecast:null` and warns of incomplete costs/cash-only coverage. Actual recurring rent/material costs/purchase commitments/payroll calendars/collection facts must be owner-configured; do not invent them or treat billed revenue as cash/profit. |
-| 7: stock and purchasing intelligence | **Partial purchasing/stock base.** Supplier/draft purchase/receipt/count ledgers, configured cost and idempotent stock movements exist. | `20261113203302_inventory_purchasing_ledger.sql`, `lib` purchasing UI; `runtime/purchasing-ui-final-tests.log` and `mobile-purchasing-final-tests.log` saved passes. Current zero-stock rule is descriptive. No reliable material-consumption/depletion/waste forecasting or forecast-costed automatic purchase proposals found. Keep existing explicit approval/receipt workflow. |
-| 8: marketing intelligence | **Partial campaign/consent foundations.** Marketing preferences, campaigns/events, coupon validation, owner-versioned real offers and loyalty exist. | Migrations164200,165843,172000; `dispatch-marketing-campaigns` source and prior `offers-acceptance-proof.json`. No evidence of complete recency segmentation, causal campaign attribution or profit-margin forecast/template-proposal approval workflow. Actual delivery/provider credentials are **External**; analytics must retain consent and actual event provenance. |
-| 9: quality analytics | **Partial inspection/review facts.** Complaints, service/employee reviews and private inspection records are implemented. | `20261113050718_customer_reviews_and_complaints.sql`, `20261113102445_completed_invoice_service_reviews.sql`, inspection060150. No proven recurring-delay/complaint trend engine or dispatch recommendation model found. No automatic disciplinary action is implemented or authorized. |
-| 10: documents/licences | **Partial private documents/expiry foundation; External push delivery.** Approved documents, expiry dates and idempotent alert-generation RPC exist. | Shared documents150028, `20261112171000_document_expiry_push.sql`, `lib/document_assistant.dart`. Document assistant currently invokes a provider-backed endpoint, not the approved free rules chat. No assumption that cron/notification delivery is configured merely because an expiry function exists. Free metadata checklists/templates can reuse this catalogue; legal/tax answers remain unverified. |
-| 11: daily smart report / PDF | **Partial reports; consolidated scheduled report unimplemented.** Period reports/EGP invoice and shift PDFs exist. | Owner evidence and `owner_sales_window_report`, invoice/shift PDF source; `runtime/document-numbers-acceptance-proof.json`. Missing one scheduled bilingual daily package covering validated profit, staff/material usage, period comparison and ranked top-three owner alerts. Existing PDF success is not daily-report acceptance. |
-| 12: what-if simulator | **Unimplemented.** | No read-only price/discount/hiring/material/demand/branch scenario engine found. Must expose assumptions and missing cost inputs, never execute operating mutations. |
-| 13: free owner chat | **Unimplemented for requested breadth; partial bounded data RPCs.** | Owner aggregates have fixed SQL, current DB owner checks, provenance and limited periods. Existing document/model advisor is not a free administrative question router. No free AR/EN supported-intent examples/unsupported-question path spanning finance/staff/stock/customers/bookings found. |
-| 14: suggestion centre and approvals | **Unimplemented complete workflow.** Existing optional model emits only predefined qualitative review actions and evidence IDs. | Advisor handler action catalogue deliberately forbids facts/amounts/forecasts and has no impactful execution. No unified approve/edit/reject/defer suggestion lifecycle, expected-state approval, current owner recheck and idempotent execution adapters found. Existing financial/offer/purchase commands should be reused rather than bypassed. |
-| 16: internet outage emergency mode | **Unimplemented operational offline queue.** Existing durable retries are **Partial online recovery**, not offline intake. | `durable_checkout_retries`, UUID-only registration/claim/Walk-in stores and fences preserve uncertain submissions. `runtime/offline-registration-close-concurrency-proof.json`, `offline-claim-owner-command-concurrency-proof.json`, `walkin-financial-concurrency-proof.json` prove server mutexes/replay. “Offline customer” means no app account, not no internet. No encrypted local operational drafts/conflict sync/connection-state UX or Web/iOS/Android outage acceptance found. Never finalize invoices/payments/points/refunds offline. |
+| 5: congestion/staffing forecasting | **Partial, evidence-based operational staffing review.** The free owner assistant compares branch service concurrency requirements against scheduled shifts or recorded attendance and reports time windows with shortage/surplus; it is not a predictive model. | Owner-only branch RPC and assistant rendering are locally tested. No forecast-vs-actual backtest/confidence, all-day workload profile, or automatic shift recommendation is established. Employee identity is not exposed. |
+| 6: cash/profit forecast 7/30/90 days | **Partial, bounded 4-week statistical estimates; full 7/30/90-day cash forecast remains unavailable.** Theil–Sen projection uses 12 complete weekly aggregates with minimum history/activity gates; confirmed profit run rate is shown only with complete finance coverage. Till forecast excludes bank and non-shift cash/disbursements. | `owner-evidence-advisor/statistics.ts`, protected finance assessment and `owner_what_if.dart`. Estimates are withheld for insufficient history or incomplete costs. Do not treat the 4-week run rate as a profit trend forecast or invent cash coverage. |
+| 7: stock and purchasing intelligence | **Partial, usable SKU-level review recommendations.** Branch-scoped suggestions account for recorded usage, current stock, confirmed incoming orders, supplier lead time and MOQ when evidence is available; no automatic purchase order is created. | Owner RPC and free assistant panel are local-test covered. Stale branch responses are discarded. No populated authenticated owner read against QA inventory is proven; unknown cost and missing supplier inputs remain unknown. |
+| 8: marketing intelligence | **Partial campaign authoring, consent-aware audience preview, schedule and aggregate run metrics.** | Audience counts stay aggregate and preview never sends. Campaign attribution/causal profit analysis remains unavailable; the QA dispatcher/provider delivery is not accepted and no real campaign was sent. Keep sender and scheduler gates closed without explicit approval. |
+| 9: quality analytics | **Partial aggregate quality facts and matched-period comparisons.** | Service/step pass-rate comparisons use equal windows and show a group only if both sides have at least five checks. They are descriptive, not causal or employee scores. Recurring delay/complaint-specific trends and corrective-action recommendations remain unimplemented. No discipline is inferred or automated. |
+| 10: documents/licences | **Partial private company-document catalog and idempotent expiry-alert workflow.** | `claim_due_business_document_alerts`, owner notification inbox and `dispatch-document-expiry-alerts` code exist. Actual scheduled claim/send, Firebase delivery and signed-in owner receipt require configured QA credentials and acceptance; no message was sent. Legal/tax validity is not inferred. |
+| 11: daily smart report / PDF | **Partial bilingual, selected-branch, single-day evidence report; a scheduled consolidated daily PDF package remains incomplete.** | Report separates invoices, collections, expenses, profit coverage and operating evidence, marking missing values. It does not infer profit, rank employees, or generate scheduled daily alerts. Authenticated owner read/render against populated QA data is pending. |
+| 12: what-if simulator | **Partial read-only What-if for sales and variable-cost assumptions.** | `lib/owner_what_if.dart` requires protected confirmed net profit and ex-tax revenue, shows assumptions and changes no records. Price/discount/hiring/material/demand/branch scenarios and tax/service-mix recalculation are not implemented. |
+| 13: free owner chat | **Partial bounded bilingual owner assistant.** | Supported intents route only to fixed, owner-authorized and branch-scoped evidence RPCs; unsupported questions are rejected and no paid model is called. This is not unrestricted chat or proof of populated authenticated QA rendering. |
+| 14: suggestion centre and approvals | **Partial persisted manual review workflow; execution and edit-in-place are unavailable.** | `lib/owner_evidence_tasks.dart` persists proposal, approval, dismissal, manual completion and now deferral with immutable evidence, expected-version checks and idempotent requests. Deferral is terminal; a fresh proposal is required to use current evidence. There is no action executor or authorization to mutate money, prices, payroll, stock or campaigns. |
+| 16: internet outage emergency mode | **Partial encrypted emergency reception journal.** | Local drafts are encrypted and retry/claim safeguards exist, but offline intake does not issue invoices, accept payment, redeem/earn points, reserve capacity or finalize a booking. Full conflict-sync/network-state UX and physical Web/iOS/Android outage acceptance remain open. |
 | 17: protected staff audit | **Partial broad audit/event records.** Owner-readable business audit, branch/booking changes, cashier operations, inventory, offer changes, private HR and immutable identity decisions exist. | Audit schema/policies in045438; cashier052039, inventory203302, payment policy095311, HR101954, claim165702. Actual claim/financial concurrency proofs preserve audit and prior rows. No end-to-end coverage matrix proving immutable role snapshot + before/after/reason/outcome for every listed action, or complete owner search/filter UI found. Do not duplicate the ledger; fill verified coverage gaps. |
-| 18: backup/restore | **Partial, local encrypted backup and older isolated DB restore tested; scheduled/hosted coverage external or missing.** | `tools/local_backup.py` encrypts public/private/auth/storage DB dump plus bucket objects, separates0600 key, checks tampering. `runtime/backup-restore-final.log`: restore_verified:true, five objects; `phase4-backup-restore.log`: true,27 objects and checksums. Later encrypted checkpoints are documented, but not every snapshot has a fresh full restore. Restore drill checks DB and archived object checksums/metadata; it does not prove restored files served by an independent Storage service. No scheduled backup/failure UI found. Hosted backup plan, retention, account costs and offsite storage have not been re-inspected here; never assume free. |
-| 19: editable wash quality checklists | **Partial private before/after inspection system, not full per-service task checklist.** | Inspection060150 requires five photos plus signature consent/documented inability, approved immutable revision and branch-configured before/after completion guard. `runtime/inspection-site-smoke-final.log` explicitly proves approved inspection cannot be silently edited. Missing service-versioned mandatory step templates, each-step worker/time, controlled override and full typed Walk-in applicability/quality analytics. Do not equate existing `quality_check` status with all mandatory task checks. |
-| 20: owner system-health centre | **Unimplemented unified feature; partial operational evidence.** | Saved logs/proofs, payment/print job states and actual loyalty cron observations exist. No owner dashboard with genuine DB/integration/sync/notification/PDF/backup probes, safe error aggregation and explicit healthy/failed/not-checked states found. Empty errors or configured cron metadata cannot prove health. No paid monitoring authorized. |
+| 18: backup/restore | **Partial local encrypted database/object archive and isolated database restore.** | `tools/local_backup.py` separates a 0600 key, authenticates tampering and verifies DB/object archive checksums plus Storage metadata. The report now distinguishes this from reading restored objects through an independent Storage service; full service restore, periodic schedule, retention, offsite replica and failure notification are not proven. No paid service is assumed. |
+| 19: editable wash quality checklists | **Per-service checklist/override code is complete for this bounded slice; live/device acceptance remains.** | Service-versioned steps, per-step worker/recorder/server-time evidence, typed booked and Walk-in snapshots, explicit owner/manager non-safety override, safety completion block and identity-free >=5 matched-period comparisons are implemented. Template changes apply as future versions; prior inspection history remains immutable. Authenticated owner/manager/worker and physical photo/signature tests remain pending. |
+| 20: owner system-health centre | **Partial truthful owner health screen.** | `lib/owner_system_health.dart` verifies the current authenticated DB round trip and observes actual loyalty worker/queue execution. Other integration/device/PDF/backup/security/financial checks intentionally remain “not checked” until authoritative probes exist. It is not an uptime guarantee or full monitoring suite; no paid monitor is configured. |
 | 21–22: authorization and deterministic financial accuracy | **Partial integration requirement with tested critical slices.** Current DB roles/private RPCs, restricted files, EGP configured payroll and pre-discount commissions, versioned invoices/reward facts and typed identity readers are reusable. | `offline-history-http-concurrency-proof.json` all_passed: current sessions/contact/link checks, both revoke/read commit orders,20s bound, old rows/Auth/contracts preserved, gate restored disabled. `offline-claim-browser-proof-static-resolved.json` AR390/EN1440 all_passed. No all-project permission or full financial/profit/tax completeness claim; unrecorded tax remains unknown. Existing evidence RPC scopes active default branch, not an invented cross-branch consolidated model. |
 | 23–24: acceptance / delivery | **Partial, scoped local proofs only; external device/distribution prerequisites remain.** | Existing scoped SQL/HTTP/concurrency/widget/PDF proofs must be reused. Current history/PDF/QR actual browser harness is SOURCE ONLY awaiting routing build/release; Walk-in browser acceptance is ongoing. Root reports11 focused shared-work tests and scoped-context SQL rollback passed; those are scoped work proofs, not AI/forecast or completed browser acceptance. Full17-category free-AI/security acceptance and final device/release review remain incomplete. No production deployment, real Paymob/ETA activation or paid provider approval. |
 
@@ -67,3 +117,37 @@ This inventory records gaps; it does not claim implementation, new tests, new sc
 This supplement supersedes only the related older status statements above. `lib/free_owner_assistant.dart` is wired to the bounded evidence endpoint and its nine-topic QA UI/browser proof is recorded in `PROJECT_HANDOFF.md`; it is not general-purpose chat or predictive AI. The exact endpoint origin fallback now permits only `http://127.0.0.1:8790` and `http://localhost:8790`, rejects other origins, and is deployed in the QA project `aspijgoujajgyfgvdcav` with JWT verification enabled. The new focused Edge test passes 10/10. Live QA checks accepted the local CORS preflight (204), rejected an untrusted origin (403), and rejected a request with no authenticated session (401). No positive owner data request was made because the owner login issue is deferred to the owner tomorrow. QA currently has zero recent invoice, expense, booking, and active catalog rows; profit, forecasting, marketing attribution, and other data-dependent conclusions remain unavailable.
 
 Notifications remain incomplete: campaign authoring/scheduling UI and the visit-recovery-only private inbox exist, while generalized role-scoped operational inbox events and owner switches do not. No customer push/SMS/WhatsApp was sent and no dispatcher/FCM configuration was deployed or activated. See `PROJECT_HANDOFF.md` and `docs/STAGING.md` for exact current scope and next steps.
+
+## Scoped implementation update — 27 November 2026
+
+The historical entries for requirements 12 and 19 are superseded only for the
+following implementation slices:
+
+- **Service quality (requirement 19):** per-service immutable checklist
+  versions, visit-start snapshots, per-step worker/recorder/server-time
+  evidence, an owner aggregate reader and matched-period service/step comparison, an explicit owner/manager
+  override for failed non-safety steps, and typed Walk-in service snapshots are
+  implemented and applied to isolated QA. The override binds an exact failed
+  check and preserves failed status; no safety check can be bypassed. The
+  aggregates suppress groups below five in each compared period and never
+  expose employee/customer identity. The panel is wired into the owner
+  assistant. Delay/complaint-specific recurrence modelling and authenticated
+  hosted UI acceptance remain separate gaps.
+- **Owner review queue (requirement 14):** reasoned approve/dismiss/manual
+  completion and terminal deferral are persisted with immutable evidence,
+  expected version, current-owner session checks and idempotent requests.
+  Deferral does not refresh the snapshot; new proposals capture current server
+  evidence. No agent action executor or edit-in-place function exists.
+- **What-if (requirement 12):** the existing confirmed-profit/ex-tax-revenue
+  panel now models explicit volume, price and discount assumptions and
+  owner-entered hiring/material/fixed-cost and hypothetical branch inputs.
+  Demand elasticity remains a separate manual volume assumption; this is a
+  scenario calculation, not a forecast or an execution path. Tax, fee and
+  service-mix recalculation stays unavailable until those inputs are approved
+  and authoritative.
+- Local evidence for these bounded changes: database integration **142/142**;
+  focused owner-evidence/quality-pattern/service-quality/employee-admin Flutter
+  suites **38/38**; targeted analyzer, `node --check` and `git diff --check`
+  clean. QA migration versions are recorded in `docs/STAGING.md`. The empty QA
+  sample means there is no live analytics result yet. Older whole-project percentages and hours
+  are not superseded by these feature-level completions.

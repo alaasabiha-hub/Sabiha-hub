@@ -3,7 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'api_retry_backoff.dart';
 import 'workflow.dart' show newOrderRequestId;
+
+bool isAdminNotificationChangedHint(Map<String, dynamic> envelope) {
+  final inner = envelope['payload'];
+  final body = inner is Map ? inner : envelope;
+  return body['kind'] == 'admin_notification_changed';
+}
 
 abstract class AdminNotificationGateway {
   String? get actorId;
@@ -26,7 +33,11 @@ class SupabaseAdminNotificationGateway implements AdminNotificationGateway {
     if (!hasCurrentSession) {
       throw const PostgrestException(message: 'Session changed', code: '42501');
     }
-    return client.rpc(name, params: parameters);
+    // A hung network request must not leave the notification center in its
+    // busy state forever. The UI handles TimeoutException like other retries.
+    return client
+        .rpc(name, params: parameters)
+        .timeout(const Duration(seconds: 20));
   }
 }
 
@@ -72,8 +83,18 @@ class _AdminNotificationCenterScreenState
   late final AdminNotificationGateway _gateway =
       widget.gateway ?? SupabaseAdminNotificationGateway(widget.client);
   final Map<String, String> _readRequests = {};
+  final ApiRetryBackoff _retryBackoff = ApiRetryBackoff();
   Timer? _refreshTimer;
+  Timer? _hintRefreshTimer;
+  Timer? _manualRetryTimer;
   StreamSubscription<AuthState>? _authSubscription;
+  RealtimeChannel? _hintChannel;
+  String? _hintActor;
+  int _hintBindingEpoch = 0;
+  bool _hintRefreshPending = false;
+  bool _quietLoadInFlight = false;
+  bool _manualRetryInFlight = false;
+  DateTime? _manualRetryAfter;
   List<Map<String, dynamic>> _items = [];
   List<Map<String, dynamic>> _settings = [];
   String? _category, _error;
@@ -87,10 +108,12 @@ class _AdminNotificationCenterScreenState
   void initState() {
     super.initState();
     if (_gateway is SupabaseAdminNotificationGateway) {
+      _bindLiveHints();
       _authSubscription = widget.client.auth.onAuthStateChange.listen((_) {
         if (!mounted) return;
         _epoch++;
         if (!_sessionCurrent) {
+          _removeLiveHints();
           setState(() {
             _items = [];
             _settings = [];
@@ -100,21 +123,122 @@ class _AdminNotificationCenterScreenState
           });
           _readRequests.clear();
         } else {
+          _bindLiveHints();
           unawaited(_load());
         }
       });
     }
     unawaited(_load());
-    _refreshTimer = Timer.periodic(const Duration(seconds: 30), (_) {
-      if (mounted && !_busy) unawaited(_load());
+    _refreshTimer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted &&
+          !_busy &&
+          (ModalRoute.isCurrentOf(context) ?? true) &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(_load(quiet: true));
+      }
     });
   }
 
-  Future<void> _load() async {
-    if (!_sessionCurrent || _busy) return;
+  void _bindLiveHints() {
+    final gateway = _gateway;
+    if (gateway is! SupabaseAdminNotificationGateway) return;
+    final client = gateway.client;
+    final actor = gateway.actorId;
+    final session = client.auth.currentSession;
+    if (actor == null ||
+        client.auth.currentUser?.id != actor ||
+        session == null) {
+      return;
+    }
+    if (_hintChannel != null && _hintActor == actor) {
+      unawaited(
+        client.realtime.setAuth(session.accessToken).catchError((Object _) {}),
+      );
+      return;
+    }
+    final epoch = ++_hintBindingEpoch;
+    final previous = _hintChannel;
+    _hintChannel = null;
+    _hintActor = actor;
+    if (previous != null) unawaited(client.removeChannel(previous));
+    unawaited(() async {
+      try {
+        await client.realtime.setAuth(session.accessToken);
+        if (!mounted ||
+            epoch != _hintBindingEpoch ||
+            !_sessionCurrent ||
+            client.auth.currentUser?.id != actor) {
+          return;
+        }
+        final channel = client.channel(
+          'admin-notifications:$actor',
+          opts: const RealtimeChannelConfig(private: true),
+        );
+        _hintChannel = channel;
+        channel
+            .onBroadcast(
+              event: 'admin_notification_changed',
+              callback: (payload) {
+                if (_sessionCurrent &&
+                    identical(_hintChannel, channel) &&
+                    isAdminNotificationChangedHint(payload)) {
+                  _scheduleHintRefresh();
+                }
+              },
+            )
+            .subscribe((status, error) {
+              if (mounted &&
+                  _sessionCurrent &&
+                  identical(_hintChannel, channel) &&
+                  status == RealtimeSubscribeStatus.subscribed) {
+                _scheduleHintRefresh();
+              }
+            });
+      } catch (_) {
+        // The bounded two-minute refresh remains the fallback transport.
+      }
+    }());
+  }
+
+  void _removeLiveHints() {
+    _hintBindingEpoch++;
+    _hintRefreshTimer?.cancel();
+    _hintRefreshTimer = null;
+    _hintRefreshPending = false;
+    _hintActor = null;
+    final channel = _hintChannel;
+    _hintChannel = null;
+    if (channel != null) unawaited(widget.client.removeChannel(channel));
+  }
+
+  void _scheduleHintRefresh() {
+    if (!_sessionCurrent) return;
+    if (_busy) {
+      _hintRefreshPending = true;
+      return;
+    }
+    if (_hintRefreshTimer?.isActive == true) return;
+    _hintRefreshTimer?.cancel();
+    final cooldown = _retryBackoff.remaining(DateTime.now());
+    final delay = cooldown > const Duration(milliseconds: 250)
+        ? cooldown
+        : const Duration(milliseconds: 250);
+    _hintRefreshTimer = Timer(delay, () {
+      _hintRefreshTimer = null;
+      if (mounted && _sessionCurrent) unawaited(_load(quiet: true));
+    });
+  }
+
+  Future<void> _load({bool quiet = false, bool manualRetry = false}) async {
+    if (!_sessionCurrent || _busy || (quiet && _quietLoadInFlight)) return;
+    if (!manualRetry && !_retryBackoff.canAttempt(DateTime.now())) {
+      _scheduleHintRefresh();
+      return;
+    }
+    if (quiet) _quietLoadInFlight = true;
     final generation = ++_epoch;
     setState(() {
-      _busy = true;
+      if (!quiet) _busy = true;
       _error = null;
     });
     try {
@@ -140,21 +264,59 @@ class _AdminNotificationCenterScreenState
             .toList();
       }
       if (!mounted || !_sessionCurrent || generation != _epoch) return;
+      _retryBackoff.reset();
       setState(() {
         _items = rows;
         _settings = settings;
         _unread = (list['unread_count'] as num?)?.toInt() ?? 0;
-        _busy = false;
+        if (!quiet) _busy = false;
       });
     } catch (_) {
+      _retryBackoff.recordFailure(DateTime.now());
       if (!mounted || generation != _epoch) return;
       setState(() {
-        _items = [];
-        _settings = [];
-        _unread = 0;
-        _busy = false;
+        if (!quiet) {
+          _items = [];
+          _settings = [];
+          _unread = 0;
+          _busy = false;
+        }
         _error = 'load';
       });
+    } finally {
+      if (quiet) _quietLoadInFlight = false;
+      if (_hintRefreshPending && mounted && _sessionCurrent) {
+        _hintRefreshPending = false;
+        _scheduleHintRefresh();
+      }
+    }
+  }
+
+  Future<void> _retryManually() async {
+    final now = DateTime.now();
+    if (_manualRetryInFlight ||
+        _busy ||
+        (_manualRetryAfter != null && now.isBefore(_manualRetryAfter!))) {
+      return;
+    }
+    _manualRetryInFlight = true;
+    _manualRetryAfter = now.add(const Duration(seconds: 15));
+    _manualRetryTimer?.cancel();
+    _manualRetryTimer = Timer(const Duration(seconds: 15), () {
+      if (mounted) setState(() {});
+    });
+    if (mounted) setState(() {});
+    try {
+      await _load(manualRetry: true);
+    } finally {
+      _manualRetryInFlight = false;
+      final automaticRetry = _retryBackoff.retryAfter;
+      if (automaticRetry != null &&
+          (_manualRetryAfter == null ||
+              automaticRetry.isAfter(_manualRetryAfter!))) {
+        _manualRetryAfter = automaticRetry;
+      }
+      if (mounted) setState(() {});
     }
   }
 
@@ -239,6 +401,9 @@ class _AdminNotificationCenterScreenState
   void dispose() {
     _epoch++;
     _refreshTimer?.cancel();
+    _manualRetryTimer?.cancel();
+    _removeLiveHints();
+    _hintRefreshTimer?.cancel();
     unawaited(_authSubscription?.cancel());
     super.dispose();
   }
@@ -275,11 +440,30 @@ class _AdminNotificationCenterScreenState
                       color: Theme.of(context).colorScheme.errorContainer,
                       child: Padding(
                         padding: const EdgeInsets.all(12),
-                        child: Text(
-                          _locale(
-                            'تعذر تحديث الإشعارات. اسحب للتحديث أو أعد المحاولة.',
-                            'Notifications could not be refreshed. Pull to retry.',
-                          ),
+                        child: Column(
+                          crossAxisAlignment: CrossAxisAlignment.start,
+                          children: [
+                            Text(
+                              _locale(
+                                'تعذر تحديث الإشعارات. اسحب للتحديث أو أعد المحاولة.',
+                                'Notifications could not be refreshed. Pull to retry.',
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            OutlinedButton.icon(
+                              onPressed:
+                                  _busy ||
+                                      _manualRetryInFlight ||
+                                      (_manualRetryAfter != null &&
+                                          DateTime.now().isBefore(
+                                            _manualRetryAfter!,
+                                          ))
+                                  ? null
+                                  : _retryManually,
+                              icon: const Icon(Icons.refresh),
+                              label: Text(_locale('إعادة المحاولة', 'Retry')),
+                            ),
+                          ],
                         ),
                       ),
                     ),

@@ -8,7 +8,9 @@ import 'cashier_invoice_draft_test.dart' as fixture;
 
 class BindingGateway extends fixture.Gateway {
   bool loseBinding = false;
+  bool noMatches = false;
   final bindings = <Map<String, dynamic>>[];
+  final customerIntakes = <Map<String, dynamic>>[];
   Completer<Map<String, dynamic>>? bindingWait;
   Map<String, dynamic>? bindingReceipt;
   @override
@@ -20,20 +22,36 @@ class BindingGateway extends fixture.Gateway {
       return {
         'automatic_account_link': false,
         'loyalty_redemption_authorized': false,
-        'candidates': [
-          {
-            'kind': 'offline_profile',
-            'id': 'qa-offline-profile',
-            'name': 'QA offline customer',
-            'cars': [
-              {
-                'id': 'qa-owned-car',
-                'plate_number': 'QA-OWNED',
-                'brand': 'QA brand',
-              },
-            ],
-          },
-        ],
+        'candidates': noMatches
+            ? <Map<String, dynamic>>[]
+            : [
+                {
+                  'kind': 'offline_profile',
+                  'id': 'qa-offline-profile',
+                  'name': 'QA offline customer',
+                  'cars': [
+                    {
+                      'id': 'qa-owned-car',
+                      'plate_number': 'QA-OWNED',
+                      'brand': 'QA brand',
+                    },
+                  ],
+                },
+              ],
+      };
+    }
+    if (name == 'register_cashier_customer_profile') {
+      customerIntakes.add(Map<String, dynamic>.from(params));
+      return {
+        'status': 'created_unverified',
+        'offline_profile_id': 'qa-created-profile',
+        'phone_masked': '+20******7766',
+        'identity_verified': false,
+        'automatic_account_link': false,
+        'loyalty_accrual_authorized': false,
+        'loyalty_redemption_authorized': false,
+        'vehicle_created': false,
+        'auth_user_created': false,
       };
     }
     if (name == 'bind_cashier_draft_subject') {
@@ -71,9 +89,8 @@ Future<void> selectCustomer(
   double width,
 ) async {
   await fixture.mount(tester, g, lang, width);
-  await tester.tap(
-    find.byTooltip(lang == 'ar' ? 'إضافة بند' : 'Add line').first,
-  );
+  // Products in this isolated fixture do not need a customer vehicle class.
+  await tester.tap(find.byKey(const ValueKey('pos_item_${fixture.product}')));
   await tester.pumpAndSettle();
   await fixture.save(
     tester,
@@ -81,6 +98,10 @@ Future<void> selectCustomer(
         ? 'حفظ المسودة وحساب السعر من الخادم'
         : 'Save draft and calculate on server',
   );
+  await tester.tap(
+    find.byKey(const ValueKey('cashier_optional_customer_binding')),
+  );
+  await tester.pumpAndSettle();
   final phone = find.byWidgetPredicate(
     (w) =>
         w is TextField &&
@@ -103,6 +124,59 @@ Future<void> selectCustomer(
 }
 
 void main() {
+  testWidgets('no-match customer can be created only with explicit consent', (
+    tester,
+  ) async {
+    final g = BindingGateway()..noMatches = true;
+    await fixture.mount(tester, g, 'en', 390);
+    await tester.tap(find.byKey(const ValueKey('pos_item_${fixture.product}')));
+    await tester.pumpAndSettle();
+    await fixture.save(tester, 'Save draft and calculate on server');
+    await tester.tap(
+      find.byKey(const ValueKey('cashier_optional_customer_binding')),
+    );
+    await tester.pumpAndSettle();
+
+    final phone = find.byWidgetPredicate(
+      (w) => w is TextField && w.decoration?.labelText == 'Customer phone',
+    );
+    await tester.enterText(phone, '01099887766');
+    await tester.tap(find.widgetWithText(OutlinedButton, 'Find customer'));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.widgetWithText(
+        OutlinedButton,
+        'Create customer profile with consent',
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    await tester.enterText(
+      find.widgetWithText(TextField, 'Customer name'),
+      'QA Intake Person',
+    );
+    final save = find.widgetWithText(FilledButton, 'Save profile');
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(g.customerIntakes, isEmpty, reason: 'Consent is required.');
+
+    await tester.tap(find.byType(CheckboxListTile));
+    await tester.pumpAndSettle();
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(g.customerIntakes, hasLength(1));
+    expect(g.customerIntakes.single['p_name'], 'QA Intake Person');
+    expect(g.customerIntakes.single['p_country'], 'EG');
+    expect(g.customerIntakes.single['p_consent']['accepted'], isTrue);
+    expect(
+      find.textContaining('No login or vehicle was created'),
+      findsOneWidget,
+    );
+    expect(find.textContaining('loyalty remains off'), findsOneWidget);
+    expect(g.bindings, isEmpty);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final lang in ['ar', 'en']) {
     testWidgets('customer/car selection binds without email $lang', (
       tester,
@@ -165,7 +239,7 @@ void main() {
     await tester.ensureVisible(confirm);
     await tester.tap(confirm);
     await tester.pumpAndSettle();
-    final quantity = find.byKey(const ValueKey('quantity-${fixture.service}'));
+    final quantity = find.byKey(const ValueKey('quantity-${fixture.product}'));
     expect(tester.widget<TextField>(quantity).enabled, isFalse);
     final retry = find.widgetWithText(
       FilledButton,

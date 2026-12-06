@@ -1,4 +1,5 @@
 import 'package:sabiha_hub/mixed_points_live.dart';
+
 import 'dart:async';
 import 'dart:convert';
 
@@ -16,18 +17,26 @@ Map<String, dynamic> points() => {
   'ledger_only': true,
   'legacy_converted': false,
   'redemption_available': false,
+  'offline_profile_scope': {
+    'state': 'not_linked',
+    'points_spend_authorized': false,
+  },
   'buckets': [
     {
+      'subject_kind': 'app_customer',
       'earned_points': '110',
       'refund_offsets': '10',
       'net_earned_points': '100',
       'review_required': true,
+      'redemption_enabled': false,
     },
     {
+      'subject_kind': 'app_customer',
       'earned_points': '9007199254740993',
       'refund_offsets': '0',
       'net_earned_points': '9007199254740993',
       'review_required': false,
+      'redemption_enabled': false,
     },
   ],
 };
@@ -87,7 +96,10 @@ Future<void> show(
 
 class QuietPointHints implements MixedPointsHintTransport {
   @override
-  Future<void> connect({required VoidCallback onHint, required VoidCallback onReconnect}) async {}
+  Future<void> connect({
+    required VoidCallback onHint,
+    required VoidCallback onReconnect,
+  }) async {}
   @override
   Future<void> reauthenticate() async {}
   @override
@@ -129,13 +141,13 @@ void main() {
           findsOneWidget,
         );
         expect(
-          find.text(
+          find.textContaining(
             '9007199254740993 ${lang == 'ar' ? 'نقطة مسجلة' : 'recorded points'}',
           ),
           findsOneWidget,
         );
         expect(
-          find.text(
+          find.textContaining(
             lang == 'ar'
                 ? 'بانتظار مراجعة المالك بعد الاسترداد.'
                 : 'Awaiting owner review after a refund.',
@@ -159,20 +171,22 @@ void main() {
     expect(find.text('نقاط الولاء المسجلة'), findsNothing);
     expect(find.textContaining('0 نقطة'), findsNothing);
   });
-  testWidgets('Redemption-capable or numeric-rounded receipt rejected', (
-    t,
-  ) async {
-    final c = await client(
-      t,
-      (_) async => response({...points(), 'redemption_available': true}),
-    );
-    await show(t, c, 'en', 390);
-    expect(find.textContaining('100 recorded points'), findsNothing);
-    expect(
-      find.text('Loyalty points could not be verified. Refresh the page.'),
-      findsOneWidget,
-    );
-  });
+  testWidgets(
+    'Redemption availability is shown without enabling self-service spend',
+    (t) async {
+      final payload = points()..['redemption_available'] = true;
+      (payload['buckets'] as List).first['redemption_enabled'] = true;
+      final c = await client(t, (_) async => response(payload));
+      await show(t, c, 'en', 390);
+      expect(find.text('100 recorded points'), findsOneWidget);
+      expect(
+        find.textContaining('Redemption is enabled at checkout'),
+        findsOneWidget,
+      );
+      expect(find.byType(FilledButton), findsNothing);
+      expect(t.takeException(), isNull);
+    },
+  );
   testWidgets('Account switch rejects a late point balance', (t) async {
     final pending = Completer<http.Response>();
     final c = await client(t, (_) => pending.future);
@@ -202,7 +216,15 @@ void main() {
         session('00000000-0000-4000-8000-000000000001'),
       ),
     );
-    await t.pumpWidget(MaterialApp(home: MixedPointsEarningsPanel(client: c, hintTransport: QuietPointHints(), fallbackInterval: Duration.zero)));
+    await t.pumpWidget(
+      MaterialApp(
+        home: MixedPointsEarningsPanel(
+          client: c,
+          hintTransport: QuietPointHints(),
+          fallbackInterval: Duration.zero,
+        ),
+      ),
+    );
     await t.pump();
     await t.runAsync(
       () => c.auth.recoverSession(
@@ -235,4 +257,112 @@ void main() {
     expect(t.takeException(), isNull);
     await t.runAsync(() => c.dispose());
   });
+
+  for (final lang in ['ar', 'en']) {
+    testWidgets(
+      'offline profile points require separate consent and can be withdrawn $lang',
+      (t) async {
+        var accepted = false;
+        var revoked = false;
+        var acceptCalls = 0;
+        var revokeCalls = 0;
+        Map<String, dynamic> scopePayload() => {
+          ...points(),
+          'has_earnings': false,
+          'buckets': <dynamic>[],
+          'offline_profile_scope': {
+            'state': accepted && !revoked ? 'consented' : 'consent_required',
+            'version': 'offline-mixed-points-read-v1',
+            'notice_ar': 'موافقة عرض النقاط فقط؛ لا تثبت ملكية الهاتف ولا تسمح بالاستبدال.',
+            'notice_en':
+                'Points display only; no phone ownership proof or redemption.',
+            if (accepted && !revoked) 'consent_request': 'consent-1',
+            'points_spend_authorized': false,
+          },
+        };
+        final c = await client(t, (request) async {
+          final path = request.url.path;
+          if (path.endsWith('/accept_my_offline_mixed_points_read_scope')) {
+            acceptCalls++;
+            final body = jsonDecode(request.body) as Map<String, dynamic>;
+            expect(
+              body['p_consent']['version'],
+              'offline-mixed-points-read-v1',
+            );
+            expect(body['p_consent']['accepted'], true);
+            accepted = true;
+            return response({
+              'state': 'read_consent_recorded',
+              'points_spend_authorized': false,
+            });
+          }
+          if (path.endsWith('/revoke_my_offline_mixed_points_read_scope')) {
+            revokeCalls++;
+            revoked = true;
+            return response({
+              'state': 'read_scope_revoked',
+              'points_spend_authorized': false,
+            });
+          }
+          return response(scopePayload());
+        });
+        await show(t, c, lang, lang == 'ar' ? 390 : 1024);
+        expect(
+          find.text(
+            lang == 'ar'
+                ? 'موافقة عرض النقاط فقط؛ لا تثبت ملكية الهاتف ولا تسمح بالاستبدال.'
+                : 'Points display only; no phone ownership proof or redemption.',
+          ),
+          findsOneWidget,
+        );
+        final check = find.byType(CheckboxListTile);
+        await t.tap(check);
+        await t.pumpAndSettle();
+        final allow = find.widgetWithText(
+          FilledButton,
+          lang == 'ar'
+              ? 'تفعيل عرض نقاط الملف المرتبط'
+              : 'Allow linked-profile points display',
+        );
+        await t.tap(allow);
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await t.pumpAndSettle();
+        expect(acceptCalls, 1);
+        expect(
+          find.text(
+            lang == 'ar'
+                ? 'لا توجد نقاط مسجلة في هذا الملف حتى الآن.'
+                : 'No points are recorded on this profile yet.',
+          ),
+          findsOneWidget,
+        );
+        await t.tap(
+          find.text(lang == 'ar' ? 'سحب الموافقة' : 'Withdraw consent'),
+        );
+        await t.pumpAndSettle();
+        await t.tap(
+          find.widgetWithText(
+            FilledButton,
+            lang == 'ar' ? 'إيقاف العرض' : 'Stop display',
+          ),
+        );
+        await t.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 50)),
+        );
+        await t.pumpAndSettle();
+        expect(revokeCalls, 1);
+        expect(
+          find.text(
+            lang == 'ar'
+                ? 'تفعيل عرض نقاط الملف المرتبط'
+                : 'Allow linked-profile points display',
+          ),
+          findsOneWidget,
+        );
+        expect(t.takeException(), isNull);
+      },
+    );
+  }
 }

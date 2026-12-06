@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'api_retry_backoff.dart';
 import 'offline_customer_claim.dart'
     show OfflineClaimGateway, SupabaseOfflineClaimGateway;
 import 'app_inbox_live.dart';
@@ -551,6 +552,7 @@ class AppInboxController extends ChangeNotifier {
   int unread = 0;
   bool busy = false, failed = false, _disposed = false, _invalidated = false;
   int _epoch = 0;
+  final ApiRetryBackoff _readBackoff = ApiRetryBackoff();
   final Map<String, String> _readRequests = {};
   final Map<String, String> _dismissRequests = {};
 
@@ -559,6 +561,7 @@ class AppInboxController extends ChangeNotifier {
   void resetForSession({bool invalidate = false}) {
     if (_disposed) return;
     _epoch++;
+    _readBackoff.reset();
     _invalidated = invalidate;
     items = [];
     cursor = null;
@@ -573,6 +576,7 @@ class AppInboxController extends ChangeNotifier {
   void clearOnAccountChange() {
     if (current || _disposed) return;
     _epoch++;
+    _readBackoff.reset();
     items = [];
     cursor = null;
     unread = 0;
@@ -589,6 +593,7 @@ class AppInboxController extends ChangeNotifier {
       return;
     }
     if (busy || (more && cursor == null)) return;
+    if (!_readBackoff.canAttempt(DateTime.now())) return;
     final epoch = ++_epoch;
     busy = true;
     failed = false;
@@ -615,7 +620,9 @@ class AppInboxController extends ChangeNotifier {
       cursor = result['next_cursor'] == null
           ? null
           : Map<String, dynamic>.from(result['next_cursor'] as Map);
+      _readBackoff.reset();
     } catch (_) {
+      _readBackoff.recordFailure(DateTime.now());
       if (current && epoch == _epoch) {
         // Do not leave potentially stale private messages visible on permission
         // loss or network failure. Refresh retrieves current authorized facts.
@@ -861,7 +868,7 @@ class _AppInboxScreenState extends State<AppInboxScreen>
         if (mounted && active && liveEpoch == epoch) hint();
       }),
     );
-    poll = Timer.periodic(const Duration(seconds: 20), (_) => hint());
+    poll = Timer.periodic(const Duration(minutes: 2), (_) => hint());
     hint();
   }
 

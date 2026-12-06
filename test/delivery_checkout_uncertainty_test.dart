@@ -34,6 +34,36 @@ void main() {
     (retry['p_items'] as List).clear();
     expect((attempt.capture({})['p_items'] as List).length, 1);
   });
+  test(
+    'customer store retry freezes selected RPC and complete order payload',
+    () {
+      final attempt = FulfillmentCheckoutAttempt();
+      final original = attempt.capture({
+        '_rpc_name': 'place_product_order_with_payment',
+        'p_request_id': 'customer-request',
+        'p_items': [
+          {'item_id': 'product-a', 'quantity': 2},
+        ],
+        'p_customer_note': 'Deliver to reception',
+        'p_coupon_code': 'SAVE10',
+        'p_preference': 'card_terminal',
+      });
+      expect(attempt.rejected(TimeoutException('response was lost')), isFalse);
+      final retry = attempt.capture({
+        '_rpc_name': 'place_customer_product_order',
+        'p_request_id': 'new-request',
+        'p_items': [
+          {'item_id': 'product-a', 'quantity': 1},
+        ],
+        'p_customer_note': 'Changed note',
+        'p_coupon_code': null,
+      });
+      expect(retry, equals(original));
+      expect(retry['_rpc_name'], 'place_product_order_with_payment');
+      expect(retry['p_preference'], 'card_terminal');
+      expect(attempt.unresolved, isTrue);
+    },
+  );
   test('HTTP 500 or unknown API error preserves unresolved request', () {
     final attempt = FulfillmentCheckoutAttempt();
     attempt.capture({'p_request_id': 'same'});
@@ -65,6 +95,16 @@ void main() {
     attempt.capture({'p_request_id': 'old'});
     attempt.succeeded();
     expect(attempt.unresolved, isFalse);
+  });
+  test('uncertain customer order cannot be replayed by another account', () {
+    final identity = CustomerCheckoutIdentityGuard();
+    identity.bind('customer-a');
+    expect(identity.canResolve('customer-a'), isTrue);
+    expect(identity.canResolve(null), isFalse);
+    expect(identity.canResolve('customer-b'), isFalse);
+    expect(() => identity.bind('customer-b'), throwsStateError);
+    identity.clear();
+    expect(identity.canResolve('customer-b'), isTrue);
   });
   test('UUID is persisted before preparing private server draft', () async {
     String? stored;

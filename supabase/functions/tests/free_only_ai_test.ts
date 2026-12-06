@@ -12,6 +12,7 @@ const settings: Record<string, string> = {
   OPENAI_DOCUMENT_MODEL: "fake-model",
   APP_ORIGIN: "https://app.example.test",
 };
+const branchId = "10000000-0000-4000-8000-000000000001";
 const env = (key: string) => settings[key];
 const request = (kind: string, action = "advise", authenticated = true) =>
   new Request("https://edge.example.test/" + kind, {
@@ -26,6 +27,7 @@ const request = (kind: string, action = "advise", authenticated = true) =>
           language: "en",
           from: "2026-11-01",
           to: "2026-11-15",
+          branch_id: branchId,
           consent: true,
         }
         : { question: "What is approved?", consent: true },
@@ -45,9 +47,11 @@ function mock(kind: string, denied = "") {
     }
     if (
       kind === "advisor" &&
-      url.endsWith("/rest/v1/rpc/get_owner_business_insights")
+      url.endsWith("/rest/v1/rpc/get_owner_business_insights_for_branch")
     ) {
       return Response.json({
+        branch_id: branchId,
+        scope: "selected_active_branch",
         metrics: [{
           code: "billed_revenue",
           value: 100,

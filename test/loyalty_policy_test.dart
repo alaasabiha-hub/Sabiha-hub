@@ -149,9 +149,15 @@ void main() {
       expect(button.onPressed, isNull);
       expect(
         find.textContaining(
-          'Automatic earning and redemption are not connected yet.',
+          'Use the separate earning and redemption controls below to activate those paths; the server still checks each operation.',
         ),
         findsOneWidget,
+      );
+      expect(
+        find.textContaining(
+          'Automatic earning and redemption are not connected yet.',
+        ),
+        findsNothing,
       );
     },
   );
@@ -202,6 +208,16 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(find.text('الوحدة: زيارات خدمات'), findsOneWidget);
+      expect(
+        find.textContaining(
+          'استخدم مفاتيح اكتساب النقاط واستبدالها المنفصلة أدناه لتفعيل كل مسار',
+        ),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('الاحتساب والاستبدال التلقائي غير متصلين بعد'),
+        findsNothing,
+      );
       expect(
         Directionality.of(tester.element(find.text('الوحدة: زيارات خدمات'))),
         TextDirection.rtl,

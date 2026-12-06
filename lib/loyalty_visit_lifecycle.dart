@@ -252,8 +252,8 @@ class CanonicalServiceVisitsCard extends StatelessWidget {
             ),
             Text(
               t(
-                'إجمالي الزيارات المكتسبة ناقص الزيارات المعكوسة بالاسترداد عبر التاريخ؛ ليس رصيداً متاحاً للاستبدال ولا يدمج بالنقاط القديمة.',
-                'Lifetime earned visits minus refunded visits; this is not an available redemption balance and is separate from legacy points.',
+                'إجمالي الزيارات المكتسبة ناقص الزيارات المعكوسة بالاسترداد عبر التاريخ؛ ليس رصيداً متاحاً للاستبدال، وهو منفصل عن النقاط السابقة والاستبدال غير مفعّل.',
+                'Lifetime earned visits minus refunded visits; not an available redemption balance. Separate from previous points.',
               ),
             ),
           ],

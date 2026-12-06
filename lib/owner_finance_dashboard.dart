@@ -7,6 +7,9 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'owner_finance_pdf.dart';
+import 'owner_finance_excel.dart';
+import 'owner_financial_review_panel.dart';
+import 'owner_cash_flow_panel.dart';
 
 const _financeNavy = Color(0xff071a36);
 const _financeBlue = Color(0xff174b83);
@@ -19,6 +22,63 @@ abstract interface class OwnerFinanceGateway {
     DateTime from,
     DateTime to,
   );
+  Future<Map<String, dynamic>> commissionPayoutContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  );
+  Future<Map<String, dynamic>> payrollPayoutContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  );
+  Future<Map<String, dynamic>> inventoryCostContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  );
+  Future<Map<String, dynamic>> inventoryPurchaseContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  );
+  Future<Map<String, dynamic>> profitAssessmentContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  );
+  Future<Map<String, dynamic>> financialReviewCases(
+    String branch,
+    DateTime from,
+    DateTime to, {
+    bool refresh = false,
+  });
+  Future<Map<String, dynamic>> recordFinancialReviewDecision({
+    required String requestId,
+    required String caseId,
+    required String outcome,
+    required String note,
+  });
+  Future<Map<String, dynamic>> recordCommissionPayout({
+    required String requestId,
+    required String branch,
+    required String staffId,
+    required DateTime from,
+    required DateTime to,
+    required double amount,
+    required String method,
+    required String reference,
+    required String reason,
+  });
+  Future<Map<String, dynamic>> recordPayrollPayout({
+    required String requestId,
+    required String payrollId,
+    required String branch,
+    required double amount,
+    required String method,
+    required String reference,
+    required String reason,
+  });
   Future<Map<String, dynamic>> expenseContext(
     String branch,
     DateTime from,
@@ -34,6 +94,12 @@ abstract interface class OwnerFinanceGateway {
     required String status,
     String? method,
   });
+  Future<Map<String, dynamic>> stopExpenseRecurrence({
+    required String requestId,
+    required String recurrenceGroup,
+    required DateTime fromDate,
+    required String reason,
+  });
   Future<String> uploadReceipt({
     required String branch,
     required String requestId,
@@ -44,7 +110,34 @@ abstract interface class OwnerFinanceGateway {
   Future<String> receiptUrl(String path);
 }
 
-class SupabaseOwnerFinanceGateway implements OwnerFinanceGateway {
+abstract interface class OwnerCashFlowGateway {
+  Future<Map<String, dynamic>> cashFlowForecast(String branch);
+  Future<Map<String, dynamic>> recordCashFlowBalanceSnapshot({
+    required String requestId,
+    required String branch,
+    required DateTime asOf,
+    required double cashBalance,
+    required double bankBalance,
+    required String note,
+  });
+}
+
+abstract interface class OwnerCashVarianceThresholdGateway {
+  Future<Map<String, dynamic>> cashVarianceThresholds(String branch);
+  Future<Map<String, dynamic>> saveCashVarianceThresholds({
+    required String requestId,
+    required String branch,
+    required double reviewThresholdEgp,
+    required double highThresholdEgp,
+    required String reason,
+  });
+}
+
+class SupabaseOwnerFinanceGateway
+    implements
+        OwnerFinanceGateway,
+        OwnerCashFlowGateway,
+        OwnerCashVarianceThresholdGateway {
   final SupabaseClient client;
   const SupabaseOwnerFinanceGateway(this.client);
   @override
@@ -68,6 +161,234 @@ class SupabaseOwnerFinanceGateway implements OwnerFinanceGateway {
         'p_branch': branch,
         'p_from': _dateKey(from),
         'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> cashFlowForecast(String branch) async =>
+      Map<String, dynamic>.from(
+        await client.rpc(
+          'get_owner_comprehensive_cash_flow_forecast',
+          params: {'p_branch': branch, 'p_as_of': null},
+        ) as Map,
+      );
+
+  @override
+  Future<Map<String, dynamic>> cashVarianceThresholds(String branch) async =>
+      Map<String, dynamic>.from(
+        await client.rpc(
+          'get_owner_cash_variance_thresholds',
+          params: {'p_branch': branch},
+        ) as Map,
+      );
+
+  @override
+  Future<Map<String, dynamic>> saveCashVarianceThresholds({
+    required String requestId,
+    required String branch,
+    required double reviewThresholdEgp,
+    required double highThresholdEgp,
+    required String reason,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'save_owner_cash_variance_thresholds',
+      params: {
+        'p_request': requestId,
+        'p_branch': branch,
+        'p_review_threshold_egp': reviewThresholdEgp,
+        'p_high_threshold_egp': highThresholdEgp,
+        'p_reason': reason,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> recordCashFlowBalanceSnapshot({
+    required String requestId,
+    required String branch,
+    required DateTime asOf,
+    required double cashBalance,
+    required double bankBalance,
+    required String note,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'record_owner_cashflow_balance_snapshot',
+      params: {
+        'p_request': requestId,
+        'p_branch': branch,
+        'p_as_of': asOf.toUtc().toIso8601String(),
+        'p_cash_balance': cashBalance,
+        'p_bank_balance': bankBalance,
+        'p_note': note,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> commissionPayoutContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_commission_payout_context',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> payrollPayoutContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_payroll_payout_context',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> inventoryCostContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_inventory_cost_context',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> inventoryPurchaseContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_inventory_purchase_summary',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> profitAssessmentContext(
+    String branch,
+    DateTime from,
+    DateTime to,
+  ) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_finance_profit_assessment',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> financialReviewCases(
+    String branch,
+    DateTime from,
+    DateTime to, {
+    bool refresh = false,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'get_owner_financial_review_cases',
+      params: {
+        'p_branch': branch,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+        'p_refresh': refresh,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> recordFinancialReviewDecision({
+    required String requestId,
+    required String caseId,
+    required String outcome,
+    required String note,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'record_owner_financial_review_decision',
+      params: {
+        'p_request': requestId,
+        'p_case': caseId,
+        'p_outcome': outcome,
+        'p_note': note,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> recordCommissionPayout({
+    required String requestId,
+    required String branch,
+    required String staffId,
+    required DateTime from,
+    required DateTime to,
+    required double amount,
+    required String method,
+    required String reference,
+    required String reason,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'record_owner_commission_payout',
+      params: {
+        'p_request': requestId,
+        'p_branch': branch,
+        'p_staff': staffId,
+        'p_from': _dateKey(from),
+        'p_to': _dateKey(to),
+        'p_amount': amount,
+        'p_method': method,
+        'p_reference': reference,
+        'p_reason': reason,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> recordPayrollPayout({
+    required String requestId,
+    required String payrollId,
+    required String branch,
+    required double amount,
+    required String method,
+    required String reference,
+    required String reason,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'record_owner_payroll_payout',
+      params: {
+        'p_request': requestId,
+        'p_payroll': payrollId,
+        'p_branch': branch,
+        'p_amount': amount,
+        'p_method': method,
+        'p_reference': reference,
+        'p_reason': reason,
       },
     ) as Map,
   );
@@ -113,6 +434,24 @@ class SupabaseOwnerFinanceGateway implements OwnerFinanceGateway {
         'p_expense': expenseId,
         'p_status': status,
         'p_method': method,
+      },
+    ) as Map,
+  );
+
+  @override
+  Future<Map<String, dynamic>> stopExpenseRecurrence({
+    required String requestId,
+    required String recurrenceGroup,
+    required DateTime fromDate,
+    required String reason,
+  }) async => Map<String, dynamic>.from(
+    await client.rpc(
+      'stop_owner_expense_recurrence',
+      params: {
+        'p_request': requestId,
+        'p_group': recurrenceGroup,
+        'p_from_date': _dateKey(fromDate),
+        'p_reason': reason.trim(),
       },
     ) as Map,
   );
@@ -168,6 +507,17 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
   Map<String, dynamic>? report;
   Map<String, dynamic>? prior;
   Map<String, dynamic>? expenseState;
+  List<Map<String, dynamic>> financialReviewCases = const [];
+  Map<String, dynamic>? cashVarianceThresholds;
+  Map<String, dynamic>? cashFlowForecast;
+  bool cashFlowUnavailable = false;
+  bool financialReviewLoading = false;
+  bool financialReviewUnavailable = false;
+  bool cashVarianceThresholdsUnavailable = false;
+  bool cashVarianceThresholdsSaving = false;
+  String? cashVarianceThresholdRequestId;
+  ({String branch, double review, double high, String reason})?
+  cashVarianceThresholdPendingRequest;
   String? error;
   bool loading = true;
   bool saving = false;
@@ -235,6 +585,25 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     try {
       final branch = branchId ?? await widget.gateway.defaultBranch();
       final current = await widget.gateway.dashboard(branch, from, to);
+      Map<String, dynamic>? cashFlowResult;
+      var cashFlowFailed = false;
+      if (widget.gateway is OwnerCashFlowGateway) {
+        try {
+          final candidate = await (widget.gateway as OwnerCashFlowGateway)
+              .cashFlowForecast(branch);
+          if (candidate['branch_id'] != branch ||
+              candidate['scope'] != 'selected_active_branch' ||
+              candidate['currency'] != 'EGP' ||
+              (candidate['horizons'] is! List) ||
+              (candidate['horizons'] as List).length != 3) {
+            cashFlowFailed = true;
+          } else {
+            cashFlowResult = candidate;
+          }
+        } catch (_) {
+          cashFlowFailed = true;
+        }
+      }
       final window = to.difference(from).inDays + 1;
       final previousTo = from.subtract(const Duration(days: 1));
       final previousFrom = previousTo.subtract(Duration(days: window - 1));
@@ -250,12 +619,176 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
       } catch (_) {
         expenseResult = null;
       }
+      Map<String, dynamic>? payoutResult;
+      try {
+        payoutResult = await widget.gateway.commissionPayoutContext(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        payoutResult = null;
+      }
+      Map<String, dynamic>? payrollPayoutResult;
+      try {
+        payrollPayoutResult = await widget.gateway.payrollPayoutContext(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        payrollPayoutResult = null;
+      }
+      Map<String, dynamic>? inventoryCostResult;
+      try {
+        inventoryCostResult = await widget.gateway.inventoryCostContext(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        inventoryCostResult = null;
+      }
+      Map<String, dynamic>? inventoryPurchaseResult;
+      try {
+        inventoryPurchaseResult = await widget.gateway.inventoryPurchaseContext(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        inventoryPurchaseResult = null;
+      }
+      Map<String, dynamic>? profitAssessment;
+      try {
+        profitAssessment = await widget.gateway.profitAssessmentContext(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        profitAssessment = null;
+      }
+      Map<String, dynamic>? reviewResult;
+      var reviewUnavailable = false;
+      try {
+        reviewResult = await widget.gateway.financialReviewCases(
+          branch,
+          from,
+          to,
+        );
+      } catch (_) {
+        reviewUnavailable = true;
+      }
+      Map<String, dynamic>? thresholdResult;
+      var thresholdsUnavailable = false;
+      final financeGateway = widget.gateway;
+      if (financeGateway is OwnerCashVarianceThresholdGateway) {
+        try {
+          final thresholdGateway =
+              financeGateway as OwnerCashVarianceThresholdGateway;
+          final loadedThresholds = await thresholdGateway
+              .cashVarianceThresholds(branch);
+          thresholdResult = loadedThresholds;
+          if (loadedThresholds['branch_id'] != branch ||
+              loadedThresholds['review_only'] != true ||
+              loadedThresholds['blocks_transactions'] != false) {
+            throw StateError('Unexpected cash variance threshold scope');
+          }
+        } catch (_) {
+          thresholdResult = null;
+          thresholdsUnavailable = true;
+        }
+      }
+      final commissions = (payoutResult?['commissions'] as List?)
+          ?.whereType<Map>()
+          .map(Map<String, dynamic>.from)
+          .toList();
+      final limitations = List<dynamic>.from(
+        current['limitations'] as List? ?? const [],
+      );
+      if (payoutResult != null) {
+        limitations.remove('commission_payout_ledger_unavailable');
+      }
+      final payroll = Map<String, dynamic>.from(
+        current['payroll'] as Map? ?? const {},
+      );
+      final pnl = Map<String, dynamic>.from(current['pnl'] as Map? ?? const {});
+      final sales = Map<String, dynamic>.from(
+        current['sales'] as Map? ?? const {},
+      );
+      if (profitAssessment != null) {
+        pnl.addAll(profitAssessment);
+        sales['actual_profit'] = profitAssessment['net_profit'];
+        sales['profit_status'] = profitAssessment['status'];
+        sales['profit_confirmed'] = profitAssessment['confirmed'] == true;
+      }
+      if (inventoryCostResult != null) {
+        pnl.addAll({
+          'inventory_cogs_known': inventoryCostResult['inventory_cogs_known'],
+          'inventory_cost_coverage_percent':
+              inventoryCostResult['cost_coverage_percent'],
+          'inventory_cost_coverage_complete':
+              inventoryCostResult['cost_coverage_complete'] == true,
+          'inventory_cogs_unknown_units':
+              inventoryCostResult['unknown_cost_units'],
+          'service_material_cogs_known':
+              inventoryCostResult['service_material_cogs_known'],
+          'service_material_unknown_cost_units':
+              inventoryCostResult['service_material_unknown_cost_units'],
+          'service_material_unconfigured_units':
+              inventoryCostResult['service_material_unconfigured_units'],
+          'service_material_cost_coverage_complete':
+              inventoryCostResult['service_material_cost_coverage_complete'] ==
+              true,
+          'service_work_units_completed':
+              inventoryCostResult['service_work_units_completed'],
+          'inventory_cost_method': inventoryCostResult['cost_method'],
+        });
+        if (inventoryCostResult['service_material_cost_coverage_complete'] ==
+            true) {
+          limitations.remove('service_material_cost_not_recorded');
+        }
+      }
+      if (payrollPayoutResult != null) {
+        payroll.addAll({
+          'paid_amount': payrollPayoutResult['paid_in_branch'],
+          'employee_wide_remaining_liability':
+              payrollPayoutResult['remaining_total'],
+          'approved_net_ledger': payrollPayoutResult['approved_net'],
+          'payout_status': payrollPayoutResult['payout_status'],
+          'payouts': payrollPayoutResult['payouts'] ?? const [],
+          'payout_ledger_loaded': true,
+          'payout_can_record': payrollPayoutResult['can_record_payout'] == true,
+        });
+      }
+      final hydrated = <String, dynamic>{
+        ...current,
+        'commissions': commissions ?? current['commissions'] ?? const [],
+        'payroll': payroll,
+        'pnl': pnl,
+        'sales': sales,
+        'profit_assessment': profitAssessment,
+        'inventory_purchases': inventoryPurchaseResult,
+        'limitations': limitations,
+        'commission_payout_ledger_loaded': payoutResult != null,
+        'commission_review_holds':
+            payoutResult?['commission_review_holds'] ?? const <dynamic>[],
+      };
       if (!mounted || widget.gateway.currentUserId != actor) return;
       setState(() {
         branchId = branch;
-        report = current;
+        report = hydrated;
         prior = old;
         expenseState = expenseResult;
+        financialReviewCases = list(reviewResult?['cases']);
+        cashVarianceThresholds = thresholdResult;
+        cashVarianceThresholdsUnavailable = thresholdsUnavailable;
+        cashFlowForecast = cashFlowResult;
+        cashFlowUnavailable =
+            cashFlowFailed || (widget.gateway is! OwnerCashFlowGateway);
+        financialReviewUnavailable = reviewUnavailable;
+        financialReviewLoading = false;
         loading = false;
       });
     } catch (e) {
@@ -264,10 +797,294 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
         report = null;
         prior = null;
         expenseState = null;
+        financialReviewCases = const [];
+        cashVarianceThresholds = null;
+        cashVarianceThresholdsUnavailable = true;
+        cashFlowForecast = null;
+        cashFlowUnavailable = true;
+        financialReviewUnavailable = true;
+        financialReviewLoading = false;
         error = _permissionError(e) ? 'denied' : 'load';
         loading = false;
       });
     }
+  }
+
+  Future<void> refreshFinancialReview() async {
+    final branch = branchId;
+    if (branch == null || financialReviewLoading) return;
+    setState(() {
+      financialReviewLoading = true;
+      financialReviewUnavailable = false;
+    });
+    try {
+      final result = await widget.gateway.financialReviewCases(
+        branch,
+        from,
+        to,
+        refresh: true,
+      );
+      if (!mounted || branchId != branch) return;
+      setState(() {
+        financialReviewCases = list(result['cases']);
+        financialReviewUnavailable = false;
+      });
+      _message(
+        t('اكتمل فحص مؤشرات المراجعة.', 'Review-signal scan completed.'),
+      );
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => financialReviewUnavailable = true);
+      _message(
+        t('تعذر تحديث مؤشرات المراجعة.', 'Could not refresh review signals.'),
+      );
+    } finally {
+      if (mounted) setState(() => financialReviewLoading = false);
+    }
+  }
+
+  Future<void> saveCashVarianceThresholds({
+    required double reviewThresholdEgp,
+    required double highThresholdEgp,
+    required String reason,
+  }) async {
+    final gateway = widget.gateway;
+    final branch = branchId;
+    if (gateway is! OwnerCashVarianceThresholdGateway ||
+        branch == null ||
+        cashVarianceThresholdsSaving) {
+      return;
+    }
+    final thresholdGateway = gateway as OwnerCashVarianceThresholdGateway;
+    final normalizedReason = reason.trim();
+    final pending = cashVarianceThresholdPendingRequest;
+    final reusableRequest =
+        pending != null &&
+        pending.branch == branch &&
+        pending.review == reviewThresholdEgp &&
+        pending.high == highThresholdEgp &&
+        pending.reason == normalizedReason;
+    final requestId = reusableRequest
+        ? cashVarianceThresholdRequestId!
+        : _financeRequestId();
+    cashVarianceThresholdRequestId = requestId;
+    cashVarianceThresholdPendingRequest = (
+      branch: branch,
+      review: reviewThresholdEgp,
+      high: highThresholdEgp,
+      reason: normalizedReason,
+    );
+    setState(() => cashVarianceThresholdsSaving = true);
+    try {
+      final saved = await thresholdGateway.saveCashVarianceThresholds(
+        requestId: requestId,
+        branch: branch,
+        reviewThresholdEgp: reviewThresholdEgp,
+        highThresholdEgp: highThresholdEgp,
+        reason: normalizedReason,
+      );
+      if (saved['branch_id'] != branch ||
+          saved['review_only'] != true ||
+          saved['blocks_transactions'] != false ||
+          number(saved['review_threshold_egp']) != reviewThresholdEgp ||
+          number(saved['high_threshold_egp']) != highThresholdEgp) {
+        throw StateError('Cash variance threshold save response is invalid');
+      }
+      final current = await thresholdGateway.cashVarianceThresholds(branch);
+      if (!mounted || branchId != branch) return;
+      setState(() {
+        cashVarianceThresholds = current;
+        cashVarianceThresholdsUnavailable = false;
+        cashVarianceThresholdRequestId = null;
+        cashVarianceThresholdPendingRequest = null;
+      });
+      await refreshFinancialReview();
+      _message(
+        t(
+          'تم حفظ حدود المراجعة لهذا الفرع وتحديث المؤشرات.',
+          'Branch review thresholds saved and signals refreshed.',
+        ),
+      );
+    } catch (_) {
+      if (mounted) {
+        _message(
+          t(
+            'تعذر حفظ حدود فرق الصندوق. تحقق من صلاحية المالك والفرع.',
+            'Could not save cash variance thresholds. Check owner access and branch.',
+          ),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => cashVarianceThresholdsSaving = false);
+    }
+  }
+
+  Future<void> recordFinancialReviewDecision({
+    required String caseId,
+    required String outcome,
+    required String note,
+  }) async {
+    setState(() => financialReviewLoading = true);
+    try {
+      await widget.gateway.recordFinancialReviewDecision(
+        requestId: _financeRequestId(),
+        caseId: caseId,
+        outcome: outcome,
+        note: note,
+      );
+      _message(
+        t(
+          'تم حفظ نتيجة المراجعة في سجل التدقيق.',
+          'Review outcome saved to the audit log.',
+        ),
+      );
+      final branch = branchId;
+      if (branch != null) {
+        final result = await widget.gateway.financialReviewCases(
+          branch,
+          from,
+          to,
+        );
+        if (mounted) {
+          setState(() => financialReviewCases = list(result['cases']));
+        }
+      }
+    } catch (_) {
+      _message(
+        t('تعذر حفظ نتيجة المراجعة.', 'Could not save the review outcome.'),
+      );
+    } finally {
+      if (mounted) setState(() => financialReviewLoading = false);
+    }
+  }
+
+  Future<void> _recordCashFlowBalance(
+    double cashBalance,
+    double bankBalance,
+    String note,
+  ) async {
+    final gateway = widget.gateway;
+    final branch = branchId;
+    if (gateway is! OwnerCashFlowGateway || branch == null || saving) return;
+    final cashFlowGateway = gateway as OwnerCashFlowGateway;
+    setState(() => saving = true);
+    try {
+      final result = await cashFlowGateway.recordCashFlowBalanceSnapshot(
+        requestId: _financeRequestId(),
+        branch: branch,
+        asOf: DateTime.now(),
+        cashBalance: cashBalance,
+        bankBalance: bankBalance,
+        note: note,
+      );
+      if (!mounted || result['branch_id'] != branch) return;
+      _message(
+        t(
+          'تم حفظ رصيد الافتتاح في سجل التدقيق.',
+          'Opening balances saved to the audit log.',
+        ),
+      );
+      await load();
+    } catch (_) {
+      _message(
+        t(
+          'تعذر حفظ الرصيد. تحقق من صلاحية المالك والفرع.',
+          'Could not save balances. Check owner access and branch.',
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  Future<void> _showCashFlowBalanceDialog() async {
+    final cash = TextEditingController();
+    final bank = TextEditingController();
+    final note = TextEditingController();
+    final accepted = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        title: Text(t('تسجيل رصيد اليوم', 'Record today’s balances')),
+        content: SizedBox(
+          width: 420,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                t(
+                  'أدخل رصيدًا راجعه المالك بنفسه. هذا سجل مرجعي ولا يتصل بالبنك أو الصندوق.',
+                  'Enter balances verified by the owner. This is a reference record and does not connect to a bank or till.',
+                ),
+              ),
+              const SizedBox(height: 12),
+              TextField(
+                key: const ValueKey('cashflow-cash-balance'),
+                controller: cash,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: t('النقدية', 'Cash balance'),
+                ),
+              ),
+              TextField(
+                key: const ValueKey('cashflow-bank-balance'),
+                controller: bank,
+                keyboardType: const TextInputType.numberWithOptions(
+                  decimal: true,
+                  signed: true,
+                ),
+                decoration: InputDecoration(
+                  labelText: t('الأرصدة البنكية', 'Bank balances'),
+                ),
+              ),
+              TextField(
+                key: const ValueKey('cashflow-balance-note'),
+                controller: note,
+                maxLength: 500,
+                decoration: InputDecoration(
+                  labelText: t(
+                    'مصدر التحقق / ملاحظة',
+                    'Verification source / note',
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(dialogContext, false),
+            child: Text(t('إلغاء', 'Cancel')),
+          ),
+          FilledButton(
+            key: const ValueKey('cashflow-balance-save'),
+            onPressed: () => Navigator.pop(dialogContext, true),
+            child: Text(t('حفظ الرصيد', 'Save balances')),
+          ),
+        ],
+      ),
+    );
+    final cashValue = double.tryParse(cash.text.trim());
+    final bankValue = double.tryParse(bank.text.trim());
+    final reason = note.text.trim();
+    cash.dispose();
+    bank.dispose();
+    note.dispose();
+    if (accepted != true || !mounted) return;
+    if (cashValue == null ||
+        cashValue < 0 ||
+        bankValue == null ||
+        reason.length < 5) {
+      _message(
+        t(
+          'أدخل أرصدة صحيحة وملاحظة لا تقل عن 5 أحرف.',
+          'Enter valid balances and a note of at least 5 characters.',
+        ),
+      );
+      return;
+    }
+    await _recordCashFlowBalance(cashValue, bankValue, reason);
   }
 
   bool _permissionError(Object e) =>
@@ -353,9 +1170,189 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     }
   }
 
+  Future<void> exportExcel() async {
+    final snapshot = report;
+    final actor = widget.gateway.currentUserId;
+    if (snapshot == null || actor == null || exporting) return;
+    setState(() => exporting = true);
+    try {
+      final bytes = buildOwnerFinanceWorkbook(
+        report: snapshot,
+        expenseContext: expenseState,
+        branch: branchId ?? '',
+        from: from,
+        to: to,
+        rtl: ar,
+      );
+      if (!mounted || widget.gateway.currentUserId != actor) return;
+      await FilePicker.saveFile(
+        fileName: 'sabiha_owner_finance_${_dateKey(from)}_${_dateKey(to)}.xlsx',
+        bytes: bytes,
+        mimeType:
+            'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
+      );
+    } catch (_) {
+      _message(
+        t('تعذر إنشاء تقرير Excel.', 'Could not create the Excel report.'),
+      );
+    } finally {
+      if (mounted) setState(() => exporting = false);
+    }
+  }
+
   void _message(String value) {
     if (!mounted) return;
     ScaffoldMessenger.of(context).showSnackBar(SnackBar(content: Text(value)));
+  }
+
+  Future<void> _recordCommissionPayout(Map<String, dynamic> row) async {
+    final branch = branchId;
+    final staffId = row['staff_id']?.toString();
+    final remaining = number(row['commission_remaining']);
+    if (branch == null ||
+        staffId == null ||
+        remaining == null ||
+        remaining <= 0) {
+      return;
+    }
+    final amount = TextEditingController(text: remaining.toStringAsFixed(2));
+    final reference = TextEditingController();
+    final reason = TextEditingController();
+    void disposeDialogControllersAfterTransition() {
+      Future<void>.delayed(kThemeAnimationDuration, () {
+        amount.dispose();
+        reference.dispose();
+        reason.dispose();
+      });
+    }
+
+    var method = 'cash';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(t('تسجيل صرف عمولة', 'Record commission payout')),
+          content: SizedBox(
+            width: 420,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    t(
+                      'هذا يسجل صرفًا أكده المالك خارج النظام؛ لا يحول أموالًا.',
+                      'This records an owner-confirmed payout made outside the system; it does not transfer funds.',
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('commission-payout-amount'),
+                    controller: amount,
+                    keyboardType: const TextInputType.numberWithOptions(
+                      decimal: true,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: t('المبلغ', 'Amount'),
+                      helperText: t(
+                        'المتبقي ${money(remaining)}',
+                        'Remaining ${money(remaining)}',
+                      ),
+                    ),
+                  ),
+                  DropdownButtonFormField<String>(
+                    initialValue: method,
+                    decoration: InputDecoration(
+                      labelText: t('طريقة الصرف', 'Payout method'),
+                    ),
+                    items: [
+                      DropdownMenuItem(
+                        value: 'cash',
+                        child: Text(t('نقدي', 'Cash')),
+                      ),
+                      DropdownMenuItem(
+                        value: 'bank_transfer',
+                        child: Text(t('تحويل بنكي', 'Bank transfer')),
+                      ),
+                    ],
+                    onChanged: (value) {
+                      if (value != null) setDialogState(() => method = value);
+                    },
+                  ),
+                  TextField(
+                    key: const ValueKey('commission-payout-reference'),
+                    controller: reference,
+                    decoration: InputDecoration(
+                      labelText: t('مرجع اختياري', 'Optional reference'),
+                    ),
+                  ),
+                  TextField(
+                    key: const ValueKey('commission-payout-reason'),
+                    controller: reason,
+                    maxLength: 500,
+                    decoration: InputDecoration(
+                      labelText: t('سبب / ملاحظة', 'Reason / note'),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(t('إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(t('تسجيل الصرف', 'Record payout')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      disposeDialogControllersAfterTransition();
+      return;
+    }
+    final value = double.tryParse(amount.text.trim());
+    final note = reason.text.trim();
+    final payoutReference = reference.text.trim();
+    disposeDialogControllersAfterTransition();
+    if (value == null || value <= 0 || value > remaining || note.length < 3) {
+      _message(t('تحقق من المبلغ والسبب.', 'Check the amount and reason.'));
+      return;
+    }
+    final actor = widget.gateway.currentUserId;
+    if (actor == null || saving) return;
+    setState(() => saving = true);
+    try {
+      final result = await widget.gateway.recordCommissionPayout(
+        requestId: _financeRequestId(),
+        branch: branch,
+        staffId: staffId,
+        from: from,
+        to: to,
+        amount: value,
+        method: method,
+        reference: payoutReference,
+        reason: note,
+      );
+      if (!mounted || widget.gateway.currentUserId != actor) return;
+      if (result['status'] != 'recorded') {
+        throw StateError('Commission payout was not recorded');
+      }
+      _message(t('تم تسجيل الصرف في السجل.', 'Payout recorded in the ledger.'));
+      await load();
+    } catch (_) {
+      _message(
+        t(
+          'تعذر تسجيل الصرف. لم يُؤكد النظام نجاحه.',
+          'Could not record payout. The system did not confirm success.',
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
   }
 
   @override
@@ -396,6 +1393,31 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
                     _comparison(),
                     _dailyChart(),
                     _aiEvidencePanel(),
+                    OwnerCashFlowPanel(
+                      forecast: cashFlowForecast,
+                      arabic: ar,
+                      unavailable: cashFlowUnavailable,
+                      onRecordBalance: widget.gateway is OwnerCashFlowGateway
+                          ? () => _showCashFlowBalanceDialog()
+                          : null,
+                    ),
+                    OwnerFinancialReviewPanel(
+                      cases: financialReviewCases,
+                      thresholds: cashVarianceThresholds,
+                      arabic: ar,
+                      loading: financialReviewLoading,
+                      unavailable: financialReviewUnavailable,
+                      thresholdsUnavailable: cashVarianceThresholdsUnavailable,
+                      savingThresholds: cashVarianceThresholdsSaving,
+                      onRefresh: refreshFinancialReview,
+                      onReview: recordFinancialReviewDecision,
+                      onSaveThresholds:
+                          widget.gateway is OwnerCashVarianceThresholdGateway &&
+                              cashVarianceThresholds != null &&
+                              !cashVarianceThresholdsUnavailable
+                          ? saveCashVarianceThresholds
+                          : null,
+                    ),
                     _commissionPanel(),
                     _payrollPanel(),
                     _expensePanel(),
@@ -509,6 +1531,12 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
                   : t('تصدير PDF', 'Export PDF'),
             ),
           ),
+          OutlinedButton.icon(
+            key: const ValueKey('finance-export-excel'),
+            onPressed: exporting ? null : exportExcel,
+            icon: const Icon(Icons.table_view_outlined),
+            label: Text(t('تصدير Excel', 'Export Excel')),
+          ),
           Text(
             'EGP · ${report?['time_zone'] ?? 'Africa/Cairo'}',
             style: const TextStyle(
@@ -582,7 +1610,16 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
         Icons.money_off,
       ),
       (
-        t('صافي الربح التقديري', 'Estimated net profit'),
+        t('مشتريات مخزون مستلمة', 'Received inventory purchases'),
+        money(report?['inventory_purchases']?['received_inventory_value']),
+        'inventory_purchases',
+        Icons.inventory_2_outlined,
+      ),
+      (
+        t(
+          'صافي الربح عند اكتمال البيانات',
+          'Net profit when evidence is complete',
+        ),
         money(sales['actual_profit']),
         'profit',
         Icons.query_stats,
@@ -666,6 +1703,10 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
       'pending' => t('الأرصدة غير المحصلة', 'Uncollected invoice balances'),
       'commissions' => t('العمولات المسجلة', 'Recorded commissions'),
       'expenses' => t('المصروفات المسجلة', 'Recorded expenses'),
+      'inventory_purchases' => t(
+        'قيمة المخزون المستلم',
+        'Received inventory value',
+      ),
       _ => t('الربح غير متاح', 'Profit unavailable'),
     };
     final content = switch (key) {
@@ -686,12 +1727,17 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
       ),
       'commissions' =>
         list(report?['commissions'])
-            .map((e) => '${e['full_name']}: ${money(e['commission_earned'])}')
+            .map(
+              (e) =>
+                  '${e['full_name']}: ${t('مكتسب', 'Earned')} ${money(e['commission_earned'])} · ${t('مدفوع', 'Paid')} ${money(e['commission_paid'])} · ${t('متبقي', 'Remaining')} ${money(e['commission_remaining'])}',
+            )
             .join('\n'),
       'expenses' =>
         '${t('مدفوعة بسجل جديد', 'Paid in managed ledger')}: ${money(expenses['managed_paid'])}\n${t('غير مدفوعة', 'Unpaid')}: ${money(expenses['managed_unpaid'])}\n${t('سجلات قديمة بحالة دفع غير معروفة', 'Legacy rows with unknown payment state')}: ${money(expenses['legacy_payment_status_unknown'])}',
+      'inventory_purchases' =>
+        '${t('أوامر استلام مكتملة', 'Received orders')}: ${report?['inventory_purchases']?['received_order_count'] ?? 0}\n${t('الوحدات المستلمة', 'Units received')}: ${report?['inventory_purchases']?['received_units'] ?? 0}\n${t('إشعارات دائن للمورد قبل الضريبة', 'Supplier credit notes before tax')}: ${money(report?['inventory_purchases']?['supplier_credit_note_value_before_tax'])} · ${report?['inventory_purchases']?['supplier_credit_note_count'] ?? 0}\n${t('صافي حركة المخزون المستلم قبل الضريبة', 'Net received inventory movement before tax')}: ${money(report?['inventory_purchases']?['net_received_inventory_value_before_tax'])}\n${t('هذه حركة اقتناء ومردودات مخزون؛ لا تثبت سداد المورد أو مصروف التشغيل ولا تحدد الضريبة.', 'These are inventory receipt and return movements; they do not prove supplier payment or operating expense and do not determine tax.')}\n${t('أوامر شراء مسودة غير مستلمة', 'Unreceived draft orders')}: ${report?['inventory_purchases']?['draft_order_count'] ?? 0} · ${money(report?['inventory_purchases']?['draft_order_value'])}\n${list(report?['inventory_purchases']?['by_supplier']).map((row) => '${row['supplier_name']}: ${money(row['received_inventory_value'])} − ${money(row['supplier_credit_note_value_before_tax'])}').join('\n')}',
       _ =>
-        '${t('لا توجد تكلفة مكتملة للمواد والخدمات ولا دفتر صرف الرواتب والعمولات.', 'Complete service/material costs and a payroll/commission payout ledger are not available.')}\n${t('لن نعرض رقم ربح مضلل.', 'A misleading profit figure is not shown.')}',
+        '${pnl['confirmed'] == true ? '${t('الربح المؤكد للفترة:', 'Confirmed period net profit:')} ${money(pnl['net_profit'])}' : '${t('أسباب الحالة:', 'Assessment status:')} ${_profitBlockerLabels(pnl['blockers'])}\n${t('لن نعرض رقم ربح مضلل.', 'A misleading profit figure is not shown.')}'}\n${t('تكلفة الرواتب الموزعة على هذا الفرع:', 'Payroll cost allocated to this branch:')} ${money(pnl['payroll_cost'])}\n${t('تكلفة الرواتب غير الموزعة (مستبعدة من هذا الفرع):', 'Unallocated payroll cost (excluded from this branch):')} ${money(pnl['unallocated_payroll_cost'])}\n${t('عمولة الموظفين من المسير وعمولات العمال من دفتر منفصل دون تداخل؛ التحصيل النقدي مستبعد.', 'Employee and operational commissions use separate non-overlapping ledgers; cash collection is excluded.')}',
     };
     showDialog<void>(
       context: context,
@@ -843,6 +1889,9 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
 
   Widget _commissionPanel() {
     final rows = list(report?['commissions']);
+    final reviewHolds = list(report?['commission_review_holds']);
+    final payoutLedgerLoaded =
+        report?['commission_payout_ledger_loaded'] == true;
     return Card(
       child: Padding(
         padding: const EdgeInsets.all(16),
@@ -862,8 +1911,8 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
             ),
             Text(
               t(
-                'المبلغ مبني على تخصيص الخدمة المثبت عند بدء العمل، قبل الخصم ودون الضريبة. الدفع/المتبقي غير متاح لعدم وجود دفتر صرف عمولات.',
-                'Amounts use the frozen service allocation at work start, before discount and excluding tax. Paid/remaining is unavailable because no commission payout ledger exists.',
+                'المبلغ مستند إلى تخصيص الخدمة المثبت عند بدء العمل، قبل الخصم ودون الضريبة. تسجيل الصرف يوثق ما أكده المالك ولا يحول أموالًا.',
+                'Amounts use the frozen service allocation at work start, before discount and excluding tax. Recording a payout documents the owner-confirmed payment; it does not transfer funds.',
               ),
               style: const TextStyle(color: _financeBlue),
             ),
@@ -886,16 +1935,60 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
                   ),
                   title: Text('${row['full_name'] ?? t('موظف', 'Staff')}'),
                   subtitle: Text(
-                    '${row['cars_serviced'] ?? 0} ${t('سيارات', 'cars')} · ${row['completed_services'] ?? 0} ${t('خدمات', 'services')} · ${t('الصرف غير مسجل', 'payout untracked')}',
+                    '${row['cars_serviced'] ?? 0} ${t('سيارات', 'cars')} · ${row['completed_services'] ?? 0} ${t('خدمات', 'services')} · ${payoutLedgerLoaded ? (number(row['commission_remaining']) == 0 ? t('مكتملة', 'settled') : ((number(row['commission_paid']) ?? 0) > 0 ? t('صرف جزئي', 'partially paid') : t('بانتظار الصرف', 'awaiting payout'))) : t('بيانات الصرف غير متاحة', 'payout data unavailable')}',
                   ),
-                  trailing: Text(
-                    money(row['commission_earned']),
-                    style: const TextStyle(
-                      color: _financeNavy,
-                      fontWeight: FontWeight.w800,
-                    ),
+                  trailing: Wrap(
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 6,
+                    children: [
+                      Column(
+                        mainAxisSize: MainAxisSize.min,
+                        crossAxisAlignment: CrossAxisAlignment.end,
+                        children: [
+                          Text(
+                            '${t('مكتسب', 'Earned')}: ${money(row['commission_earned'])}',
+                            style: const TextStyle(
+                              color: _financeNavy,
+                              fontWeight: FontWeight.w800,
+                            ),
+                          ),
+                          Text(
+                            '${t('مدفوع', 'Paid')}: ${money(row['commission_paid'])} · ${t('متبقي', 'Remaining')}: ${money(row['commission_remaining'])}',
+                            style: const TextStyle(fontSize: 11),
+                          ),
+                        ],
+                      ),
+                      if (row['can_record_payout'] == true &&
+                          (number(row['commission_remaining']) ?? 0) > 0)
+                        IconButton.filledTonal(
+                          key: ValueKey('commission-payout-${row['staff_id']}'),
+                          tooltip: t(
+                            'تسجيل صرف عمولة',
+                            'Record commission payout',
+                          ),
+                          onPressed: saving
+                              ? null
+                              : () => _recordCommissionPayout(row),
+                          icon: const Icon(Icons.payments_outlined),
+                        ),
+                    ],
                   ),
                 ),
+            for (final hold in reviewHolds)
+              Container(
+                key: ValueKey('commission-tax-review-${hold['invoice_id']}'),
+                margin: const EdgeInsets.only(top: 8),
+                padding: const EdgeInsets.all(10),
+                decoration: BoxDecoration(
+                  color: const Color(0xFFFFF4DF),
+                  borderRadius: BorderRadius.circular(10),
+                  border: Border.all(color: const Color(0xFFE9BE72)),
+                ),
+                child: Text(
+                  '${t('معلّق للمراجعة الضريبية', 'Tax-basis review required')}: ${hold['invoice_id'] ?? ''} · ${t('لم تُحتسب عمولة قابلة للصرف دون أساس سعر قبل الضريبة معتمد.', 'No payable commission is counted without an approved pre-tax basis.')} ',
+                  style: const TextStyle(color: _financeNavy),
+                ),
+              ),
           ],
         ),
       ),
@@ -1057,21 +2150,184 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     );
   }
 
+  Future<void> _recordPayrollPayout(Map<String, dynamic> row) async {
+    final branch = branchId;
+    final payrollId = row['payroll_id']?.toString();
+    final remaining = number(row['remaining']);
+    if (branch == null ||
+        payrollId == null ||
+        remaining == null ||
+        remaining <= 0) {
+      return;
+    }
+    final amount = TextEditingController(text: remaining.toStringAsFixed(2));
+    final reference = TextEditingController();
+    final reason = TextEditingController();
+    void disposeAfterDialog() {
+      Future<void>.delayed(kThemeAnimationDuration, () {
+        amount.dispose();
+        reference.dispose();
+        reason.dispose();
+      });
+    }
+
+    var method = 'bank_transfer';
+    final confirmed = await showDialog<bool>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(t('تسجيل صرف راتب', 'Record payroll payout')),
+          content: SizedBox(
+            width: 420,
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  t(
+                    'يسجل صرفًا أكده المالك خارج النظام، ولا ينفذ تحويلًا ماليًا.',
+                    'Records an owner-confirmed payment made outside the system; it does not transfer funds.',
+                  ),
+                ),
+                TextField(
+                  key: const ValueKey('payroll-payout-amount'),
+                  controller: amount,
+                  keyboardType: const TextInputType.numberWithOptions(
+                    decimal: true,
+                  ),
+                  decoration: InputDecoration(
+                    labelText: t('المبلغ', 'Amount'),
+                    helperText: t(
+                      'المتبقي ${money(remaining)}',
+                      'Remaining ${money(remaining)}',
+                    ),
+                  ),
+                ),
+                DropdownButtonFormField<String>(
+                  initialValue: method,
+                  decoration: InputDecoration(
+                    labelText: t('طريقة الصرف', 'Payout method'),
+                  ),
+                  items: [
+                    DropdownMenuItem(
+                      value: 'cash',
+                      child: Text(t('نقدي', 'Cash')),
+                    ),
+                    DropdownMenuItem(
+                      value: 'bank_transfer',
+                      child: Text(t('تحويل بنكي', 'Bank transfer')),
+                    ),
+                  ],
+                  onChanged: (value) {
+                    if (value != null) setDialogState(() => method = value);
+                  },
+                ),
+                TextField(
+                  key: const ValueKey('payroll-payout-reference'),
+                  controller: reference,
+                  decoration: InputDecoration(
+                    labelText: t('مرجع اختياري', 'Optional reference'),
+                  ),
+                ),
+                TextField(
+                  key: const ValueKey('payroll-payout-reason'),
+                  controller: reason,
+                  maxLength: 500,
+                  decoration: InputDecoration(
+                    labelText: t('سبب / ملاحظة', 'Reason / note'),
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(t('إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () => Navigator.pop(dialogContext, true),
+              child: Text(t('تسجيل الصرف', 'Record payout')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (confirmed != true || !mounted) {
+      disposeAfterDialog();
+      return;
+    }
+    final value = double.tryParse(amount.text.trim());
+    final note = reason.text.trim();
+    final payoutReference = reference.text.trim();
+    disposeAfterDialog();
+    if (value == null || value <= 0 || value > remaining || note.length < 3) {
+      _message(t('تحقق من المبلغ والسبب.', 'Check the amount and reason.'));
+      return;
+    }
+    final actor = widget.gateway.currentUserId;
+    if (actor == null || saving) return;
+    setState(() => saving = true);
+    try {
+      final result = await widget.gateway.recordPayrollPayout(
+        requestId: _financeRequestId(),
+        payrollId: payrollId,
+        branch: branch,
+        amount: value,
+        method: method,
+        reference: payoutReference,
+        reason: note,
+      );
+      if (!mounted || widget.gateway.currentUserId != actor) return;
+      if (result['status'] != 'recorded') {
+        throw StateError('Payroll payout was not recorded');
+      }
+      _message(t('تم تسجيل الصرف في السجل.', 'Payout recorded in the ledger.'));
+      await load();
+    } catch (_) {
+      _message(
+        t(
+          'تعذر تسجيل الصرف. لم يُؤكد النظام نجاحه.',
+          'Could not record payout. The system did not confirm success.',
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   Widget _payrollPanel() {
     final complete = payroll['period_complete'] != false;
     final count = (payroll['snapshot_count'] as num?)?.toInt() ?? 0;
     final rows = <(String, String)>[
-      (t('الأجر الأساسي المستحق', 'Base pay earned'), 'base_earned'),
       (
-        t('العمولات داخل مسير الرواتب', 'Commission in payroll snapshot'),
+        t(
+          'الأجر الأساسي الموزع على هذا الفرع',
+          'Base pay allocated to this branch',
+        ),
+        'base_earned',
+      ),
+      (
+        t(
+          'عمولات خدمات هذا الفرع داخل المسير',
+          'This branch service commissions in payroll',
+        ),
         'commission_earned',
       ),
-      (t('المكافآت', 'Bonuses'), 'bonuses'),
-      (t('السلف', 'Advances'), 'advances'),
-      (t('الخصومات', 'Deductions'), 'deductions'),
       (
-        t('صافي المسير المعتمد', 'Approved payroll net snapshot'),
-        'net_snapshot',
+        t('صافي تعديلات المسير الموزعة', 'Allocated net payroll adjustments'),
+        'net_adjustments',
+      ),
+      (
+        t('تكلفة المسير الموزعة على الفرع', 'Payroll cost allocated to branch'),
+        'branch_payroll_cost',
+      ),
+      (
+        t('تكلفة رواتب غير موزعة', 'Unallocated payroll cost'),
+        'unallocated_payroll_cost',
+      ),
+      (
+        t('مصروف نقدًا من هذا الفرع', 'Payout paid from this branch'),
+        'paid_amount',
       ),
     ];
     return Card(
@@ -1092,7 +2348,12 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
               ),
             ),
             Text(
-              !complete
+              payroll['payout_ledger_loaded'] != true
+                  ? t(
+                      'الرواتب المعتمدة لقطة استحقاق فقط؛ حالة الصرف غير متاحة حاليًا.',
+                      'Approved payroll is an earning snapshot only; payout status is currently unavailable.',
+                    )
+                  : !complete
                   ? t(
                       'الفترة تتقاطع مع مسير راتب؛ لن نوزع قيمة شهرية على الأيام دون اعتماد محاسبي.',
                       'The range intersects a payroll period; monthly totals are not prorated without an approved accounting rule.',
@@ -1103,11 +2364,28 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
                       'No approved payroll snapshots fully cover this period.',
                     )
                   : t(
-                      'هذه لقطة استحقاق معتمدة وليست إثباتًا للتحويل البنكي أو الصرف.',
-                      'This is an approved earning snapshot, not proof of transfer or payment.',
+                      payroll['payout_ledger_loaded'] == true
+                          ? 'حالة المدفوع والمتبقي من سجل صرف المالك؛ لا ينفذ النظام التحويل.'
+                          : 'هذه لقطة استحقاق معتمدة وليست إثباتًا للتحويل البنكي أو الصرف.',
+                      payroll['payout_ledger_loaded'] == true
+                          ? 'Paid and remaining values come from the owner payout ledger; the system does not transfer funds.'
+                          : 'This is an approved earning snapshot, not proof of transfer or payment.',
                     ),
               style: const TextStyle(color: _financeBlue),
             ),
+            if (payroll['allocation_complete'] == false && complete)
+              Text(
+                t(
+                  'المبالغ غير الموزعة معروضة منفصلة ولا تدخل في تكلفة هذا الفرع. لا يتم تقديرها من دون ساعات أو تسوية مسجلة.',
+                  'Unallocated payroll is shown separately and excluded from this branch cost. It is not estimated without recorded hours or an owner reconciliation.',
+                ),
+                style: const TextStyle(color: Colors.deepOrange),
+              ),
+            if (payroll['allocation_basis'] != null && complete)
+              Text(
+                '${t('أساس التوزيع:', 'Allocation basis:')} ${payroll['allocation_basis']}',
+                style: const TextStyle(color: _financeBlue),
+              ),
             for (final row in rows)
               ListTile(
                 dense: true,
@@ -1115,10 +2393,35 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
                 title: Text(row.$1),
                 trailing: Text(money(complete ? payroll[row.$2] : null)),
               ),
+            for (final item in list(payroll['payouts']))
+              ListTile(
+                key: ValueKey('payroll-payout-row-${item['payroll_id']}'),
+                dense: true,
+                contentPadding: EdgeInsets.zero,
+                title: Text(
+                  '${item['full_name'] ?? t('موظف', 'Staff')} · ${item['from_date']} – ${item['to_date']}',
+                ),
+                subtitle: Text(
+                  '${t('صافي الموظف بكل الفروع', 'Employee-wide approved net')}: ${money(item['approved_net'])} · ${t('مدفوع بكل الفروع', 'Paid across branches')}: ${money(item['paid_total'])} · ${t('مدفوع من هذا الفرع', 'Paid from this branch')}: ${money(item['paid_in_branch'])} · ${t('التزام الموظف المتبقي بكل الفروع', 'Employee-wide remaining liability')}: ${money(item['remaining'])}',
+                ),
+                trailing:
+                    payroll['payout_can_record'] == true &&
+                        (number(item['remaining']) ?? 0) > 0 &&
+                        item['can_record_payout'] == true
+                    ? IconButton.filledTonal(
+                        key: ValueKey('payroll-payout-${item['payroll_id']}'),
+                        tooltip: t('تسجيل صرف راتب', 'Record payroll payout'),
+                        onPressed: saving
+                            ? null
+                            : () => _recordPayrollPayout(item),
+                        icon: const Icon(Icons.payments_outlined),
+                      )
+                    : null,
+              ),
             Text(
               t(
-                'العمولة اليومية أعلاه تُعرض منفصلة. لا تجمع عمولة المسير مع العمولة المكتسبة مرة ثانية.',
-                'Daily earned commissions above are separate; do not add payroll-snapshot commission a second time.',
+                'الصرف المسجل فرعًا على حدة، بينما المتبقي هو الالتزام الإجمالي للموظف. لا تجمع عمولة المسير مع العمولة اليومية المكتسبة مرة ثانية.',
+                'Payouts are recorded by paying branch; the remaining balance is the employee-wide liability. Do not add payroll-snapshot commission to daily earned commission again.',
               ),
               style: const TextStyle(color: _financeBlue),
             ),
@@ -1157,6 +2460,16 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
               icon: const Icon(Icons.attach_file),
             ),
           if (!legacy && canManage && status == 'unpaid') ...[
+            if (row['recurrence_group'] is String &&
+                '${row['recurrence_group']}'.isNotEmpty)
+              IconButton(
+                key: ValueKey(
+                  'finance-expense-stop-series-${row['expense_id']}',
+                ),
+                tooltip: t('إيقاف التكرار القادم', 'Stop future repeats'),
+                onPressed: saving ? null : () => _stopExpenseRecurrence(row),
+                icon: const Icon(Icons.event_busy_outlined, color: Colors.red),
+              ),
             IconButton(
               tooltip: t('تعديل', 'Edit'),
               onPressed: saving ? null : () => _editExpense(row),
@@ -1358,6 +2671,133 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     if (ok == true) await _changeExpenseStatus(row, 'void', null);
   }
 
+  Future<void> _stopExpenseRecurrence(Map<String, dynamic> row) async {
+    final group = '${row['recurrence_group'] ?? ''}'.trim();
+    if (group.isEmpty) return;
+    final formKey = GlobalKey<FormState>();
+    var reason = '';
+    final now = DateTime.now();
+    final today = DateTime(now.year, now.month, now.day);
+    final rowDate = DateTime.tryParse('${row['expense_date']}');
+    var fromDate = rowDate == null || rowDate.isBefore(today)
+        ? today
+        : DateTime(rowDate.year, rowDate.month, rowDate.day);
+    final command = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(t('إيقاف المصروف المتكرر', 'Stop recurring expense')),
+          content: SizedBox(
+            width: 460,
+            child: Form(
+              key: formKey,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Text(
+                    t(
+                      'سيتم إلغاء السجلات غير المدفوعة من التاريخ المحدد فصاعدًا. تبقى السجلات المدفوعة والتاريخ محفوظة، ويُسجل السبب في التدقيق.',
+                      'Unpaid occurrences from the selected date onward will be voided. Paid and historical entries stay unchanged; the reason is audited.',
+                    ),
+                  ),
+                  ListTile(
+                    key: const ValueKey('finance-stop-series-from-date'),
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('بدء الإيقاف من', 'Stop from')),
+                    subtitle: Text(_dateKey(fromDate)),
+                    trailing: const Icon(Icons.event),
+                    onTap: () async {
+                      final selected = await showDatePicker(
+                        context: dialogContext,
+                        initialDate: fromDate,
+                        firstDate: today,
+                        lastDate: today.add(const Duration(days: 730)),
+                      );
+                      if (selected != null) {
+                        setDialogState(
+                          () => fromDate = DateTime(
+                            selected.year,
+                            selected.month,
+                            selected.day,
+                          ),
+                        );
+                      }
+                    },
+                  ),
+                  TextFormField(
+                    key: const ValueKey('finance-stop-series-reason'),
+                    maxLength: 500,
+                    maxLines: 2,
+                    onChanged: (value) => reason = value,
+                    decoration: InputDecoration(
+                      labelText: t('سبب الإيقاف', 'Reason for stopping'),
+                    ),
+                    validator: (_) => reason.trim().length < 5
+                        ? t('اكتب سببًا واضحًا.', 'Enter a clear reason.')
+                        : null,
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(t('رجوع', 'Back')),
+            ),
+            FilledButton(
+              onPressed: () {
+                if (formKey.currentState?.validate() != true) return;
+                Navigator.pop(dialogContext, {
+                  'from_date': fromDate,
+                  'reason': reason.trim(),
+                });
+              },
+              child: Text(t('إيقاف التكرار', 'Stop future repeats')),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (command == null) return;
+    final actor = widget.gateway.currentUserId;
+    if (actor == null) return;
+    setState(() => saving = true);
+    try {
+      final result = await widget.gateway.stopExpenseRecurrence(
+        requestId: _financeRequestId(),
+        recurrenceGroup: group,
+        fromDate: command['from_date'] as DateTime,
+        reason: '${command['reason']}',
+      );
+      if (widget.gateway.currentUserId != actor) {
+        throw StateError('Session changed');
+      }
+      final count = int.tryParse('${result['voided_count']}') ?? 0;
+      _message(
+        count == 0
+            ? t(
+                'لا توجد مصروفات مستقبلية غير مدفوعة لإيقافها.',
+                'No unpaid future occurrences needed to be stopped.',
+              )
+            : t(
+                'تم إيقاف $count من المصروفات المتكررة وحفظ السبب في سجل التدقيق.',
+                'Stopped $count future expenses; the reason was recorded in the audit log.',
+              ),
+      );
+      await load();
+    } catch (_) {
+      _message(
+        t(
+          'تعذر إيقاف التكرار. قد يكون هناك يوم معتمد أو تغيرت صلاحية الحساب.',
+          'Could not stop recurrence. A business day may be approved or access may have changed.',
+        ),
+      );
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
   Future<void> _changeExpenseStatus(
     Map<String, dynamic> row,
     String status,
@@ -1419,10 +2859,46 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
             ),
             money(pnl['inventory_cogs']),
           ),
+          _pnlRow(
+            t(
+              'تكلفة المنتجات ومواد الخدمات المعروفة',
+              'Known product and service-material COGS',
+            ),
+            money(pnl['inventory_cogs_known']),
+          ),
+          _pnlRow(
+            t('تكلفة مواد الخدمات المعروفة', 'Known service-material cost'),
+            money(pnl['service_material_cogs_known']),
+          ),
+          Text(
+            t(
+              'تغطية التكلفة المعروفة: ${pnl['inventory_cost_coverage_percent'] ?? 'غير متاح'}٪ · وحدات مجهولة تكلفة المنتجات: ${pnl['inventory_cogs_unknown_units'] ?? 'غير متاح'} · مواد خدمات مجهولة: ${pnl['service_material_unknown_cost_units'] ?? 'غير متاح'} · خدمات بلا وصفة: ${pnl['service_material_unconfigured_units'] ?? 'غير متاح'}. لا يُعتمد صافي الربح حتى تكتمل التكاليف والمصروفات والرواتب والعمولات.',
+              'Known-cost coverage: ${pnl['inventory_cost_coverage_percent'] ?? 'Unavailable'}% · product units with unknown cost: ${pnl['inventory_cogs_unknown_units'] ?? 'Unavailable'} · service material units unknown: ${pnl['service_material_unknown_cost_units'] ?? 'Unavailable'} · services without a recipe: ${pnl['service_material_unconfigured_units'] ?? 'Unavailable'}. Net profit stays unconfirmed until costs, expenses, payroll and commissions are complete.',
+            ),
+            style: const TextStyle(color: _financeBlue),
+          ),
           _pnlRow(t('مجمل الربح', 'Gross profit'), money(pnl['gross_profit'])),
           _pnlRow(
             t('تكلفة الرواتب', 'Payroll cost'),
             money(pnl['payroll_cost']),
+          ),
+          _pnlRow(
+            t(
+              'صافي تسويات الرواتب الموزعة',
+              'Allocated net payroll adjustments',
+            ),
+            money(pnl['payroll_adjustments_net']),
+          ),
+          _pnlRow(
+            t(
+              'تكلفة رواتب غير موزعة (مستبعدة من الفرع)',
+              'Unallocated payroll cost (excluded from this branch)',
+            ),
+            money(pnl['unallocated_payroll_cost']),
+          ),
+          _pnlRow(
+            t('عمولات العاملين التشغيليين', 'Operational worker commissions'),
+            money(pnl['operational_worker_commission_cost']),
           ),
           _pnlRow(
             t('المصروفات التشغيلية', 'Operating expenses'),
@@ -1435,16 +2911,96 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
             strong: true,
           ),
           Text(
-            t(
-              'الحالة: غير مكتملة التكلفة والفترة. المتاح هو بيانات مسجلة فقط؛ التحصيل النقدي لا يُعامل كربح.',
-              'Status: cost and period coverage is incomplete. Only recorded evidence is shown; cash collections are not treated as profit.',
-            ),
+            pnl['confirmed'] == true
+                ? t(
+                    'مؤكد من سجلات الفترة. عمولة الموظف محسوبة مرة واحدة من المسير، وعمولات العمال من دفتر منفصل دون تداخل؛ التحصيل النقدي ليس ربحًا.',
+                    'Confirmed from period ledgers. Employee commission is counted once from payroll and operational commissions from a separate non-overlapping ledger; cash collection is not profit.',
+                  )
+                : '${t('غير مؤكد؛ أسباب عدم الاكتمال:', 'Unconfirmed; incomplete evidence:')} ${_profitBlockerLabels(pnl['blockers'])}',
             style: const TextStyle(color: _financeBlue),
           ),
         ],
       ),
     ),
   );
+
+  String _profitBlockerLabels(dynamic value) {
+    final labels = <String, (String, String)>{
+      'tax_basis_incomplete': (
+        'تصنيف/أساس الضريبة غير مكتمل',
+        'tax basis incomplete',
+      ),
+      'unknown_or_unconfigured_inventory_cost': (
+        'تكلفة مخزون أو مواد خدمة مجهولة',
+        'unknown inventory or service-material cost',
+      ),
+      'product_stock_movement_missing': (
+        'حركة مخزون بيع ناقصة',
+        'product sale stock movement missing',
+      ),
+      'service_completion_cost_not_yet_assessable': (
+        'إكمال الخدمة وتكلفتها غير مثبتين',
+        'service completion/cost not verified',
+      ),
+      'order_line_cost_classification_missing': (
+        'تصنيف تكلفة عنصر غير متاح',
+        'order line cost classification missing',
+      ),
+      'staff_compensation_not_configured': (
+        'إعداد أجر موظف غير مكتمل',
+        'staff compensation not configured',
+      ),
+      'approved_payroll_period_missing': (
+        'مسير فترة غير معتمد',
+        'approved payroll period missing',
+      ),
+      'multi_branch_payroll_allocation_missing': (
+        'توزيع الراتب بين الفروع غير محدد',
+        'multi-branch payroll allocation missing',
+      ),
+      'payroll_branch_cost_unallocated': (
+        'جزء من تكلفة الرواتب غير موزع بسبب نقص ساعات الفرع أو التسوية',
+        'some payroll cost remains unallocated because branch hours or reconciliation are incomplete',
+      ),
+      'payroll_period_crosses_report_boundary': (
+        'مسير الرواتب يتجاوز حدود الفترة',
+        'payroll snapshot crosses report period',
+      ),
+      'payroll_snapshot_components_incomplete': (
+        'مكونات مسير الرواتب ناقصة',
+        'payroll snapshot components incomplete',
+      ),
+      'salary_commission_expense_requires_reconciliation': (
+        'مصروف راتب/عمولة يحتاج مطابقة',
+        'salary/commission expense needs reconciliation',
+      ),
+      'operational_commission_overlaps_hr_payroll': (
+        'عمولة تشغيلية تتداخل مع مسير الرواتب',
+        'operational commission overlaps payroll',
+      ),
+      'operational_commission_ledger_invalid': (
+        'دفتر عمولات العاملين غير متوازن',
+        'operational worker commission ledger is invalid',
+      ),
+      'recurring_expense_occurrence_missing': (
+        'مصروف دوري متوقع غير مسجل',
+        'expected recurring expense is missing',
+      ),
+    };
+    final blockers = (value as List? ?? const []).whereType<String>().toList();
+    if (blockers.isEmpty) {
+      return t(
+        'لم يُرجع الخادم أسبابًا؛ الربح يظل غير مؤكد.',
+        'No blocker details returned; profit remains unconfirmed.',
+      );
+    }
+    return blockers
+        .map((key) {
+          final label = labels[key];
+          return label == null ? key : t(label.$1, label.$2);
+        })
+        .join('، ');
+  }
 
   Widget _pnlRow(String label, String value, {bool strong = false}) => Padding(
     padding: const EdgeInsets.symmetric(vertical: 5),

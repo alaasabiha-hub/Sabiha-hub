@@ -73,9 +73,20 @@ void main() {
     final g = TerminalGateway()..loseAck = true;
     await existing.mount(t, g, 'en', 390);
     await existing.press(t, 'checkout_terminal');
-    await t.enterText(find.byType(TextField).at(0), 'QA-POS');
-    await t.enterText(find.byType(TextField).at(1), 'QA-SALE-002');
-    await t.tap(find.byType(CheckboxListTile).last);
+    await t.enterText(
+      find.byKey(const ValueKey('terminal-receipt-terminal-id')),
+      'QA-POS',
+    );
+    await t.enterText(
+      find.byKey(const ValueKey('terminal-receipt-reference')),
+      'QA-SALE-002',
+    );
+    await t.tap(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find.byType(CheckboxListTile),
+      ),
+    );
     await t.pumpAndSettle();
     await t.tap(find.text('Record verified payment'));
     await t.pumpAndSettle();
@@ -91,7 +102,7 @@ void main() {
     expect(g.recorded.length, 1);
     expect(t.takeException(), isNull);
   });
-  testWidgets('Terminal partial refund requires its external receipt', (
+  testWidgets('Card refund stays blocked without provider confirmation', (
     t,
   ) async {
     final g = TerminalGateway()..paid = true;
@@ -107,23 +118,18 @@ void main() {
       find.text('I reviewed the lines, amount and stock-return decision'),
     );
     await t.pumpAndSettle();
-    await existing.press(t, 'checkout_refund_confirm');
+    final confirm = t.widget<FilledButton>(
+      find.byKey(const ValueKey('checkout_refund_confirm')),
+    );
+    expect(confirm.onPressed, isNull);
     expect(g.mutations, isEmpty);
-    expect(find.text('Verify card refund receipt'), findsOneWidget);
-    await t.enterText(
-      find.widgetWithText(TextField, 'Receipt transaction reference'),
-      'QA-REFUND-002',
+    expect(
+      find.text(
+        'Card refunds are unavailable until direct payment-provider confirmation is available. No refund will be recorded.',
+      ),
+      findsOneWidget,
     );
-    await t.tap(
-      find.text('I verified successful refund and the terminal receipt'),
-    );
-    await t.pumpAndSettle();
-    await t.tap(find.text('Record verified refund'));
-    await t.pumpAndSettle();
-    await t.pump(const Duration(milliseconds: 400));
-    await t.pumpAndSettle();
-    expect(g.mutations.single['name'], 'confirm_cashier_terminal_refund');
-    expect(g.mutations.single['params']['p_verified'], true);
+    expect(find.text('Verify card refund receipt'), findsNothing);
     expect(t.takeException(), isNull);
   });
 
@@ -145,9 +151,20 @@ void main() {
           isNull,
         );
         expect(g.mutations, isEmpty);
-        await t.enterText(find.byType(TextField).at(0), 'QA-TERMINAL');
-        await t.enterText(find.byType(TextField).at(1), 'QA-REF-100');
-        await t.tap(find.byType(CheckboxListTile).last);
+        await t.enterText(
+          find.byKey(const ValueKey('terminal-receipt-terminal-id')),
+          'QA-TERMINAL',
+        );
+        await t.enterText(
+          find.byKey(const ValueKey('terminal-receipt-reference')),
+          'QA-REF-100',
+        );
+        await t.tap(
+          find.descendant(
+            of: find.byType(AlertDialog),
+            matching: find.byType(CheckboxListTile),
+          ),
+        );
         await t.pumpAndSettle();
         await t.ensureVisible(confirm);
         await t.tap(confirm);

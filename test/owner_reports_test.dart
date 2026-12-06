@@ -18,17 +18,17 @@ void main() {
           'local-test',
           accessToken: () async => 'local-test',
           httpClient: MockClient((request) async {
-            if (request.url.path == '/rest/v1/business_branches') {
+            if (request.url.path == '/rest/v1/rpc/default_branch_id') {
               return http.Response(
-                '[]',
+                jsonEncode('qa-branch'),
                 200,
                 request: request,
                 headers: {'Content-Type': 'application/json'},
               );
             }
             expect(request.url.path, '/rest/v1/rpc/get_admin_console');
-            expect((jsonDecode(request.body) as Map)['p_branch'], isNull);
             final query = jsonDecode(request.body) as Map;
+            expect(query['p_branch'], 'qa-branch');
             expect(query.containsKey('p_zone'), isFalse);
             expect(query['p_from_local'], isNotEmpty);
             expect(query['p_to_local'], isNotEmpty);

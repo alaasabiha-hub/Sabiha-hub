@@ -248,8 +248,8 @@ class _OwnerPointsOperationsPanelState
                   value: allowed,
                   title: Text(
                     t(
-                      'السماح للكاشير بالموافقة الشفهية بعد التحقق المستقل من الهوية',
-                      'Allow cashier verbal approval after independent identity verification',
+                      'السماح بالاستبدال للعميل دون التطبيق مع توقيع واعتماد مدير مستقل',
+                      'Allow no-app redemption with customer signature and separate manager approval',
                     ),
                   ),
                   onChanged: editable
@@ -272,8 +272,8 @@ class _OwnerPointsOperationsPanelState
                   onPressed: editable ? () => save() : null,
                   child: Text(
                     t(
-                      'حفظ إذن الموافقة الشفهية',
-                      'Save verbal approval permission',
+                      'حفظ سياسة الاستبدال الحضوري',
+                      'Save in-center redemption policy',
                     ),
                   ),
                 ),

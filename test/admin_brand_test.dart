@@ -55,37 +55,73 @@ void main() {
             BoxFit.scaleDown,
           );
           final viewport = Rect.fromLTWH(0, 0, width, width < 600 ? 700 : 1000);
-          expect(
-            tester
-                .getRect(find.byKey(const ValueKey('admin-nav-overview')))
-                .overlaps(viewport),
-            isTrue,
-          );
-          if (width < 1100) {
-            await tester.drag(
-              find.byKey(const ValueKey('admin-section-scroll')),
-              const Offset(-1800, 0),
+          if (width < 600) {
+            expect(
+              find.byKey(const ValueKey('admin-mobile-menu')),
+              findsOneWidget,
             );
+            await tester.tap(find.byKey(const ValueKey('admin-mobile-menu')));
             await tester.pumpAndSettle();
             expect(
+              find.byKey(const ValueKey('admin-drawer-overview')),
+              findsOneWidget,
+            );
+            final drawerSettings = find.byKey(
+              const ValueKey('admin-drawer-settings'),
+            );
+            await tester.scrollUntilVisible(
+              drawerSettings,
+              320,
+              scrollable: find.descendant(
+                of: find.byType(Drawer),
+                matching: find.byType(Scrollable),
+              ),
+            );
+            expect(drawerSettings, findsOneWidget);
+            await tester.tap(drawerSettings);
+            await tester.pumpAndSettle();
+            expect(
+              find.byKey(const ValueKey('admin-mobile-current-section')),
+              findsOneWidget,
+            );
+          } else if (width < 1000) {
+            expect(
               tester
-                  .getRect(find.byKey(const ValueKey('admin-nav-settings')))
+                  .getRect(find.byKey(const ValueKey('admin-nav-overview')))
                   .overlaps(viewport),
               isTrue,
             );
+            final settings = find.byKey(const ValueKey('admin-nav-settings'));
+            await tester.ensureVisible(settings);
+            expect(tester.getRect(settings).overlaps(viewport), isTrue);
+          } else {
+            expect(
+              find.byKey(const ValueKey('admin-desktop-top-navigation')),
+              findsOneWidget,
+            );
+            expect(
+              find.byKey(const ValueKey('admin-primary-overview')),
+              findsOneWidget,
+            );
+            final establishment = find.byKey(
+              const ValueKey('admin-primary-establishment'),
+            );
+            await tester.ensureVisible(establishment);
+            await tester.tap(establishment);
+            await tester.pumpAndSettle();
+            expect(
+              find.byKey(const ValueKey('admin-nav-settings')),
+              findsOneWidget,
+            );
           }
-          expect(adminSections.map((s) => s.$1).toList(), [
-            'overview',
-            'reports',
-            'products',
-            'inventory',
-            'employees',
-            'schedules',
-            'crm',
-            'establishment',
-            'security',
-            'settings',
-          ]);
+          final groupedSectionIds = adminNavigationGroups
+              .expand((group) => group.$3)
+              .toList();
+          expect(
+            groupedSectionIds.toSet(),
+            adminSections.map((s) => s.$1).toSet(),
+          );
+          expect(groupedSectionIds.length, groupedSectionIds.toSet().length);
           expect(tester.takeException(), isNull);
           await tester.runAsync(client.dispose);
         },

@@ -67,6 +67,38 @@ void main() {
         ),
         isFalse,
       );
+      expect(
+        AppConfig.qaPosSimulationEnabledFor(
+          enabled: true,
+          url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+          appEnvironment: 'staging',
+        ),
+        isTrue,
+      );
+      expect(
+        AppConfig.qaPosSimulationEnabledFor(
+          enabled: true,
+          url: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+          appEnvironment: 'staging',
+        ),
+        isFalse,
+      );
+      expect(
+        AppConfig.qaPosSimulationEnabledFor(
+          enabled: true,
+          url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+          appEnvironment: 'production',
+        ),
+        isFalse,
+      );
+      expect(
+        AppConfig.qaPosSimulationEnabledFor(
+          enabled: false,
+          url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+          appEnvironment: 'staging',
+        ),
+        isFalse,
+      );
     });
   });
 }

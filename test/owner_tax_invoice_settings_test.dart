@@ -4,6 +4,7 @@ import 'dart:convert';
 import 'package:flutter/material.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sabiha_hub/owner_tax_invoice_settings.dart';
 
 const branch = '10000000-0000-4000-8000-000000000001',
@@ -15,6 +16,15 @@ class Gateway implements OwnerTaxGateway {
   final changed = StreamController<void>.broadcast(sync: true);
   final commands = <Map<String, dynamic>>[];
   Map<String, dynamic>? spec, activeSpec, defaults;
+  Map<String, dynamic> registration = {
+    'owner_only': true,
+    'version': 0,
+    'registration_status': 'unconfirmed',
+    'vat_effective_at': null,
+    'eta_submission_enabled': false,
+    'legally_verified_by_software': false,
+    'issuance_unlocked': false,
+  };
   bool reviewed = false;
   int version = 0;
   Map<String, dynamic>? receipt;
@@ -59,6 +69,7 @@ class Gateway implements OwnerTaxGateway {
         ],
       };
     }
+    if (name == 'get_owner_tax_registration_status') return registration;
     commands.add({'name': name, 'params': jsonDecode(jsonEncode(p))});
     if (waiting != null) return waiting!.future;
     if (name == 'propose_owner_tax_classification') {
@@ -113,6 +124,19 @@ class Gateway implements OwnerTaxGateway {
         'changes_existing_invoices': false,
       };
     }
+    if (name == 'save_owner_tax_registration_status') {
+      registration = {
+        ...registration,
+        'version': (p['p_expected_version'] as int) + 1,
+        'registration_status': p['p_registration_status'],
+        'vat_effective_at': '2026-11-28T12:00:00Z',
+        'owner_attested': true,
+        'eta_submission_enabled': false,
+        'legally_verified_by_software': false,
+        'issuance_unlocked': false,
+      };
+      return registration;
+    }
     throw StateError('Unexpected RPC');
   }
 }
@@ -143,6 +167,15 @@ Finder field(String label) => find.byWidgetPredicate(
   (w) => w is TextField && w.decoration?.labelText == label,
 );
 Future<void> click(WidgetTester tester, String label) async {
+  for (
+    var attempt = 0;
+    attempt < 8 && find.text(label).evaluate().isEmpty;
+    attempt++
+  ) {
+    final list = find.byType(ListView).first;
+    await tester.drag(list, const Offset(0, -500));
+    await tester.pumpAndSettle();
+  }
   final f = find.text(label).last;
   await tester.ensureVisible(f);
   await tester.pumpAndSettle();
@@ -166,7 +199,7 @@ Future<void> propose(WidgetTester tester, String lang) async {
   );
   await tester.tap(find.byType(DropdownButtonFormField<String>).last);
   await tester.pumpAndSettle();
-  await tester.tap(find.text('V009').last);
+  await tester.tap(find.textContaining('V009').last);
   await tester.pumpAndSettle();
   await tester.enterText(
     field(ar ? 'الأساس القانوني' : 'Legal basis'),
@@ -184,6 +217,40 @@ Future<void> propose(WidgetTester tester, String lang) async {
 }
 
 void main() {
+  test('owner tax session survives same-user refresh but invalidates identity changes', () {
+    expect(
+      ownerTaxAuthEventChangesIdentity(
+        event: AuthChangeEvent.tokenRefreshed,
+        capturedUserId: 'owner-1',
+        nextUserId: 'owner-1',
+      ),
+      isFalse,
+    );
+    expect(
+      ownerTaxAuthEventChangesIdentity(
+        event: AuthChangeEvent.userUpdated,
+        capturedUserId: 'owner-1',
+        nextUserId: 'owner-1',
+      ),
+      isFalse,
+    );
+    expect(
+      ownerTaxAuthEventChangesIdentity(
+        event: AuthChangeEvent.signedIn,
+        capturedUserId: 'owner-1',
+        nextUserId: 'owner-2',
+      ),
+      isTrue,
+    );
+    expect(
+      ownerTaxAuthEventChangesIdentity(
+        event: AuthChangeEvent.signedOut,
+        capturedUserId: 'owner-1',
+        nextUserId: null,
+      ),
+      isTrue,
+    );
+  });
   for (final lang in ['ar', 'en']) {
     for (final width in [390.0, 1440.0]) {
       testWidgets('owner tax proposes then separately reviews $lang $width', (
@@ -254,14 +321,8 @@ void main() {
     (tester) async {
       final g = Gateway();
       await mount(tester, g, 'en', 390);
-      expect(
-        find.text('Current default: Not configured'),
-        findsOneWidget,
-      );
-      await click(
-        tester,
-        'Change this branch’s default price method',
-      );
+      await click(tester, 'Change this branch’s default price method');
+      expect(find.text('Current default: Not configured'), findsOneWidget);
       expect(
         find.text('Price display and tax calculation for this branch'),
         findsOneWidget,
@@ -286,12 +347,13 @@ void main() {
     tester,
   ) async {
     final g = Gateway()
-      ..defaults = {'version': 4, 'display_mode': 'inclusive', 'default_rate': 14};
+      ..defaults = {
+        'version': 4,
+        'display_mode': 'inclusive',
+        'default_rate': 14,
+      };
     await mount(tester, g, 'ar', 390);
-    expect(
-      find.text('طريقة عرض واحتساب الأسعار — هذا الفرع'),
-      findsOneWidget,
-    );
+    expect(find.text('طريقة عرض واحتساب الأسعار — هذا الفرع'), findsOneWidget);
     expect(find.text('الافتراضي الحالي: شامل الضريبة'), findsOneWidget);
     expect(find.text('الأسعار شاملة ضريبة القيمة المضافة'), findsOneWidget);
     expect(find.text('الأسعار غير شاملة ضريبة القيمة المضافة'), findsOneWidget);
@@ -299,6 +361,79 @@ void main() {
       find.textContaining('لا تُفترض نسبة أو معاملة قانونية'),
       findsOneWidget,
     );
+    expect(tester.takeException(), isNull);
+  });
+  testWidgets(
+    'owner can attest registration status without enabling issuance',
+    (tester) async {
+      final g = Gateway();
+      await mount(tester, g, 'en', 390);
+      expect(find.text('Current status: Unconfirmed'), findsOneWidget);
+      expect(
+        find.textContaining('app does not verify documents'),
+        findsOneWidget,
+      );
+      await click(tester, 'Update registration status');
+      await tester.tap(find.byType(DropdownButtonFormField<String>).last);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Not tax registered').last);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        field('Reason / document reference'),
+        'QA owner attestation',
+      );
+      await tester.tap(find.byType(CheckboxListTile).last);
+      await tester.pumpAndSettle();
+      await click(tester, 'Save attestation');
+      expect(g.registration['registration_status'], 'not_registered');
+      expect(g.registration['vat_effective_at'], '2026-11-28T12:00:00Z');
+      expect(g.registration['eta_submission_enabled'], false);
+      expect(g.registration['legally_verified_by_software'], false);
+      expect(g.registration['issuance_unlocked'], false);
+      expect(
+        find.byKey(const ValueKey('owner-vat-effective-at')),
+        findsOneWidget,
+      );
+      expect(
+        find.textContaining('Missing ETA setup does not block cash sales'),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+  testWidgets('ETA submission is visibly separate and disabled in QA', (
+    tester,
+  ) async {
+    final g = Gateway();
+    await mount(tester, g, 'en', 390);
+    for (
+      var attempt = 0;
+      attempt < 8 &&
+          find
+              .byKey(const ValueKey('owner-tax-eta-integration-status'))
+              .evaluate()
+              .isEmpty;
+      attempt++
+    ) {
+      await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+      await tester.pumpAndSettle();
+    }
+
+    expect(
+      find.byKey(const ValueKey('owner-tax-eta-integration-status')),
+      findsOneWidget,
+    );
+    expect(find.text('ETA electronic submission'), findsOneWidget);
+    expect(find.text('Current status: Disabled'), findsOneWidget);
+    expect(
+      find.textContaining(
+        'Registration status and item classifications do not change its state',
+      ),
+      findsOneWidget,
+    );
+    expect(find.byType(Switch), findsNothing);
+    expect(find.byType(SwitchListTile), findsNothing);
+    expect(g.commands, isEmpty);
     expect(tester.takeException(), isNull);
   });
   testWidgets('owner tax account change closes modal and clears evidence', (
@@ -335,6 +470,14 @@ void main() {
           'eta_subtype': 'V009',
         };
       await mount(tester, g, 'en', 390);
+      for (
+        var attempt = 0;
+        attempt < 8 && find.text('Review and approve').evaluate().isEmpty;
+        attempt++
+      ) {
+        await tester.drag(find.byType(ListView).first, const Offset(0, -500));
+        await tester.pumpAndSettle();
+      }
       expect(
         tester
             .widget<FilledButton>(

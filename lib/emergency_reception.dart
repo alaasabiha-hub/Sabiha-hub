@@ -37,14 +37,18 @@ class SupabaseEmergencyReceptionGateway implements EmergencyReceptionGateway {
   @override
   Future<void> probe() async {
     check();
-    await client.rpc('get_wash_reception_queue', params: {'p_branch': null}).timeout(const Duration(seconds: 20));
+    await client
+        .rpc('get_wash_reception_queue', params: {'p_branch': null})
+        .timeout(const Duration(seconds: 20));
     check();
   }
 
   @override
   Future<Map<String, dynamic>> submit(Map<String, dynamic> request) async {
     check();
-    final value = await client.rpc('update_wash_reception', params: request).timeout(const Duration(seconds: 20));
+    final value = await client
+        .rpc('update_wash_reception', params: request)
+        .timeout(const Duration(seconds: 20));
     check();
     return Map<String, dynamic>.from(value as Map);
   }
@@ -73,7 +77,8 @@ class EmergencyReceptionScreen extends StatefulWidget {
       _EmergencyReceptionScreenState();
 }
 
-class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
+class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen>
+    with WidgetsBindingObserver {
   final password = TextEditingController(),
       confirmation = TextEditingController();
   late final EmergencyVaultStore store;
@@ -82,6 +87,7 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
   EmergencyReceptionJournal? journal;
   List<Map<String, dynamic>> rows = [];
   bool busy = true, invalid = false, creating = false, captured = false;
+  bool resumeSyncScheduled = false;
   String? error;
   String connection = 'unchecked';
   int epoch = 0;
@@ -110,6 +116,7 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     store = widget.store ?? PreferencesEmergencyVaultStore();
     actor = widget.gateway.actor;
     if (actor == null) {
@@ -142,12 +149,34 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     epoch++;
     subscription?.cancel();
     journal?.lock();
     password.dispose();
     confirmation.dispose();
     super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state != AppLifecycleState.resumed ||
+        resumeSyncScheduled ||
+        !active ||
+        busy ||
+        journal == null ||
+        connection != 'unavailable' ||
+        !rows.any((row) => ['pending', 'uncertain'].contains(row['state']))) {
+      return;
+    }
+
+    // The drafts represent an explicit reception action already queued by the
+    // signed-in employee. Reconcile only after foregrounding, and always probe
+    // and re-authorize through the existing server RPC before replaying them.
+    resumeSyncScheduled = true;
+    unawaited(
+      syncPendingInOrder().whenComplete(() => resumeSyncScheduled = false),
+    );
   }
 
   String failureText(Object value) {
@@ -330,7 +359,14 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
             id,
             definitive:
                 value is PostgrestException &&
-                const {'40001', '42501', '22023', '55000'}.contains(value.code),
+                    const {
+                      '40001',
+                      '42501',
+                      '22023',
+                      '55000',
+                    }.contains(value.code) ||
+                value is EmergencyVaultException &&
+                    value.code == 'receipt_mismatch',
           );
         } catch (_) {
           /* Preserve the durable pre-dispatch uncertainty fence. */
@@ -350,6 +386,106 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
       } catch (_) {
         /* Never replace a failed local read with an empty journal. */
       }
+    } finally {
+      if (current(generation)) setState(() => busy = false);
+    }
+  }
+
+  Future<void> syncPendingInOrder() async {
+    final vault = journal;
+    if (!active || busy || vault == null) return;
+    final generation = epoch;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      var snapshot = await vault.list();
+      if (!current(generation)) return;
+      // A prior definitive conflict requires a human to refresh/resolve the
+      // server state before later drafts are replayed.
+      if (snapshot.any((row) => row['state'] == 'conflict')) {
+        setState(
+          () => error = t(
+            'توجد مسودة متعارضة. راجعها مع الخادم قبل متابعة المزامنة.',
+            'A draft is in conflict. Resolve it against the server before syncing later drafts.',
+          ),
+        );
+        return;
+      }
+      final pending =
+          snapshot
+              .where((row) => ['pending', 'uncertain'].contains(row['state']))
+              .toList()
+            ..sort(
+              (a, b) => (a['created_at'] as String).compareTo(
+                b['created_at'] as String,
+              ),
+            );
+      for (final row in pending) {
+        if (!current(generation)) return;
+        final id = (row['request'] as Map)['p_request'] as String;
+        var dispatched = false;
+        try {
+          await widget.gateway.probe();
+          if (!current(generation)) return;
+          connection = 'connected';
+          final prepared = await vault.beginDispatch(id);
+          if (!current(generation)) return;
+          dispatched = true;
+          final receipt = await widget.gateway.submit(
+            Map<String, dynamic>.from(prepared['request'] as Map),
+          );
+          if (!current(generation)) return;
+          await vault.confirm(id, receipt);
+          if (!current(generation)) return;
+        } catch (value) {
+          if (!current(generation)) return;
+          if (dispatched) {
+            try {
+              await vault.failure(
+                id,
+                definitive:
+                    value is PostgrestException &&
+                        const {
+                          '40001',
+                          '42501',
+                          '22023',
+                          '55000',
+                        }.contains(value.code) ||
+                    value is EmergencyVaultException &&
+                        value.code == 'receipt_mismatch',
+              );
+            } catch (_) {
+              // Keep the pre-dispatch uncertainty fence if persistence fails.
+            }
+          }
+          if (!current(generation)) return;
+          connection = value is PostgrestException
+              ? 'connected'
+              : 'unavailable';
+          error = failureText(value);
+          if (value is PostgrestException && value.code == '42501') {
+            invalidate();
+            return;
+          }
+          try {
+            rows = await vault.list();
+          } catch (_) {
+            // Keep the last verified snapshot; never replace it with an empty one.
+          }
+          if (!current(generation)) return;
+          // Stop on the first failure. Retrying later reuses the same request
+          // id and exact frozen payload, while later drafts remain untouched.
+          break;
+        }
+        if (!current(generation)) return;
+        snapshot = await vault.list();
+        if (!current(generation)) return;
+        rows = snapshot;
+      }
+    } catch (value) {
+      if (current(generation)) error = failureText(value);
     } finally {
       if (current(generation)) setState(() => busy = false);
     }
@@ -433,6 +569,12 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
                   'Reception drafts only; no invoice, payment, points or capacity reservation offline. The server queue changes only after sync is accepted with your current permissions.',
                 ),
               ),
+              Text(
+                t(
+                  'بعد العودة إلى التطبيق إثر انقطاع، تُراجع المسودات المعلّقة تلقائيًا بالترتيب بعد التحقق من الجلسة والصلاحية. لا تشمل المزامنة الدفع أو الفواتير أو النقاط أو حجز السعة.',
+                  'When returning to the app after an outage, pending drafts are reconciled in order after checking the current session and permission. This never syncs payments, invoices, points or capacity reservations.',
+                ),
+              ),
               Text(switch (connection) {
                 'connected' => t(
                   'آخر تحقق: الخادم متاح',
@@ -512,6 +654,20 @@ class _EmergencyReceptionScreenState extends State<EmergencyReceptionScreen> {
               ] else ...[
                 if (rows.isEmpty)
                   Text(t('لا توجد مسودات محفوظة.', 'No saved drafts.')),
+                if (rows
+                        .where(
+                          (row) =>
+                              ['pending', 'uncertain'].contains(row['state']),
+                        )
+                        .length >
+                    1)
+                  FilledButton.tonal(
+                    key: const ValueKey('emergency-sync-pending-in-order'),
+                    onPressed: busy ? null : syncPendingInOrder,
+                    child: Text(
+                      t('مزامنة المسودات بالترتيب', 'Sync drafts in order'),
+                    ),
+                  ),
                 ...rows.reversed.map(
                   (row) => Card(
                     child: Padding(

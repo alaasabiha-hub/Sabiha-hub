@@ -1,4 +1,5 @@
 import 'app_config.dart';
+import 'api_retry_backoff.dart';
 import 'catalog_refresh.dart';
 import 'catalog_media.dart';
 import 'customer_visuals.dart';
@@ -15,6 +16,14 @@ import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+
+String _normalizeDeliveryDigits(String input) {
+  const digits = '٠١٢٣٤٥٦٧٨٩';
+  for (var i = 0; i < digits.length; i++) {
+    input = input.replaceAll(digits[i], '$i');
+  }
+  return input.trim().replaceAll('٫', '.');
+}
 
 /// Freezes the exact request until its outcome is known, including after timeout.
 class FulfillmentCheckoutAttempt {
@@ -46,6 +55,60 @@ class FulfillmentCheckoutAttempt {
     }
     return false;
   }
+}
+
+/// Requires an explicit customer confirmation before cancelling a product
+/// fulfillment. A fulfillment cancellation is not a payment refund.
+Future<bool> confirmCustomerProductOrderCancellation(
+  BuildContext context,
+) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (dialogContext) => AlertDialog(
+      title: Text(
+        customerText(context, 'تأكيد إلغاء الطلب', 'Cancel this order?'),
+      ),
+      content: Text(
+        customerText(
+          context,
+          'سيُلغى الطلب قبل التجهيز. هذا الإجراء لا ينفذ استردادًا ماليًا تلقائيًا؛ تُعالج أي مبالغ محصلة عبر مسار الاسترداد المعتمد.',
+          'The order will be cancelled before preparation. This does not issue a payment refund; any collected amount must be handled through the approved refund flow.',
+        ),
+      ),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(dialogContext, false),
+          child: Text(customerText(context, 'الاحتفاظ بالطلب', 'Keep order')),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(dialogContext, true),
+          child: Text(customerText(context, 'إلغاء الطلب', 'Cancel order')),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
+/// Keeps an uncertain customer order bound to the account that submitted it.
+/// A different signed-in customer must never replay the old request payload.
+class CustomerCheckoutIdentityGuard {
+  String? _ownerId;
+
+  String? get ownerId => _ownerId;
+  bool get bound => _ownerId != null;
+
+  bool canResolve(String? currentUserId) =>
+      _ownerId == null || _ownerId == currentUserId;
+
+  void bind(String userId) {
+    if (userId.trim().isEmpty || !canResolve(userId)) {
+      throw StateError('Checkout request belongs to another customer');
+    }
+    _ownerId ??= userId;
+  }
+
+  void clear() => _ownerId = null;
 }
 
 /// Local storage contains only a per-user request UUID. The private server draft
@@ -113,6 +176,19 @@ class DurableCheckoutRecovery {
 
 bool validInternationalPhone(String phone) =>
     RegExp(r'^\+[1-9][0-9]{7,14}$').hasMatch(phone);
+
+bool validSavedDeliveryAddress({
+  required String label,
+  required String address,
+  required String phone,
+  required String note,
+}) =>
+    label.trim().length >= 2 &&
+    label.trim().length <= 60 &&
+    address.trim().length >= 10 &&
+    address.trim().length <= 700 &&
+    validInternationalPhone(phone.trim()) &&
+    note.trim().length <= 500;
 const fulfillmentLabels = {
   'new': 'طلب جديد',
   'confirmed': 'تم التأكيد',
@@ -121,6 +197,39 @@ const fulfillmentLabels = {
   'delivered': 'تم التسليم',
   'cancelled': 'ملغي',
 };
+const _fulfillmentLabelsEnglish = {
+  'new': 'New order',
+  'confirmed': 'Confirmed',
+  'preparing': 'Preparing',
+  'out_for_delivery': 'Out for delivery',
+  'delivered': 'Delivered',
+  'cancelled': 'Cancelled',
+};
+
+String fulfillmentLabel(Object? status, {required bool arabic}) {
+  final value = status?.toString();
+  if (value == null) return arabic ? 'غير معروف' : 'Unknown';
+  return (arabic
+          ? fulfillmentLabels[value]
+          : _fulfillmentLabelsEnglish[value]) ??
+      value;
+}
+
+Future<List<Map<String, dynamic>>> loadFulfillmentAssignmentStaff(
+  SupabaseClient client,
+  String branchId,
+) async {
+  final result = await client.rpc(
+    'fulfillment_assignment_staff',
+    params: {'p_branch': branchId},
+  );
+  if (result is! List) return const [];
+  return result
+      .whereType<Map>()
+      .map((row) => Map<String, dynamic>.from(row))
+      .toList();
+}
+
 List<String> fulfillmentNext(String status, String method) => switch (status) {
   'new' => ['confirmed', 'cancelled'],
   'confirmed' => ['preparing', 'cancelled'],
@@ -197,7 +306,7 @@ class _WhatsAppSupportButtonState extends State<WhatsAppSupportButton> {
           controller: text,
           maxLines: 4,
           maxLength: 700,
-          decoration: const InputDecoration(
+          decoration: InputDecoration(
             helperText: 'راجع الرسالة قبل فتح واتساب. لا تُضاف بياناتك الشخصية تلقائيًا.',
           ),
         ),
@@ -264,7 +373,7 @@ class FulfillmentShopScreen extends StatefulWidget {
   const FulfillmentShopScreen({
     super.key,
     required this.client,
-    this.catalogRefreshInterval = const Duration(seconds: 30),
+    this.catalogRefreshInterval = const Duration(minutes: 2),
   });
   @override
   State<FulfillmentShopScreen> createState() => _FulfillmentShopScreenState();
@@ -272,6 +381,7 @@ class FulfillmentShopScreen extends StatefulWidget {
 
 class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
   List<Map<String, dynamic>> products = [], zones = [];
+  List<Map<String, dynamic>> savedAddresses = [];
   final Map<String, int> cart = {};
   final address = TextEditingController(),
       phone = TextEditingController(),
@@ -294,6 +404,8 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
   StreamSubscription<AuthState>? checkoutAuthSubscription;
   late final Session? checkoutSession;
   bool checkoutInvalidated = false;
+  StateSetter? savedAddressDialogRefresh;
+  final List<TextEditingController> savedAddressEditorControllers = [];
   bool get checkoutScopeActive =>
       mounted &&
       !checkoutInvalidated &&
@@ -340,12 +452,17 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
         }
         products = [];
         zones = [];
+        savedAddresses = [];
         branches = [];
         attempt.succeeded();
         busy = false;
         recovering = false;
         loading = false;
       });
+      for (final controller in savedAddressEditorControllers) {
+        controller.clear();
+      }
+      savedAddressDialogRefresh?.call(() {});
     });
     recovery = DurableCheckoutRecovery(
       read: () async {
@@ -514,6 +631,395 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
     });
   }
 
+  Future<void> _refreshSavedAddresses() async {
+    requireCheckoutScope();
+    final customerId = checkoutSession!.user.id;
+    final result = await widget.client
+        .from('customer_delivery_addresses')
+        .select('address_id,label,address,phone,delivery_note,created_at')
+        .eq('customer_id', customerId)
+        .order('created_at', ascending: false);
+    requireCheckoutScope();
+    savedAddresses = List<Map<String, dynamic>>.from(result);
+  }
+
+  Future<Map<String, String>?> _editSavedAddress({
+    Map<String, dynamic>? existing,
+  }) async {
+    final label = TextEditingController(text: existing?['label']?.toString());
+    final savedAddress = TextEditingController(
+      text: existing?['address']?.toString(),
+    );
+    final savedPhone = TextEditingController(
+      text: existing?['phone']?.toString(),
+    );
+    final savedNote = TextEditingController(
+      text: existing?['delivery_note']?.toString(),
+    );
+    savedAddressEditorControllers.addAll([
+      label,
+      savedAddress,
+      savedPhone,
+      savedNote,
+    ]);
+    try {
+      return await showDialog<Map<String, String>>(
+        context: context,
+        builder: (dialogContext) => AlertDialog(
+          title: Text(
+            customerText(
+              dialogContext,
+              existing == null ? 'إضافة عنوان' : 'تعديل العنوان',
+              existing == null ? 'Add address' : 'Edit address',
+            ),
+          ),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    controller: label,
+                    maxLength: 60,
+                    decoration: InputDecoration(
+                      labelText: customerText(
+                        dialogContext,
+                        'اسم العنوان',
+                        'Address label',
+                      ),
+                    ),
+                  ),
+                  TextField(
+                    controller: savedAddress,
+                    maxLength: 700,
+                    minLines: 2,
+                    maxLines: 4,
+                    decoration: InputDecoration(
+                      labelText: customerText(
+                        dialogContext,
+                        'العنوان التفصيلي',
+                        'Detailed address',
+                      ),
+                    ),
+                  ),
+                  TextField(
+                    controller: savedPhone,
+                    keyboardType: TextInputType.phone,
+                    maxLength: 16,
+                    decoration: InputDecoration(
+                      labelText: customerText(
+                        dialogContext,
+                        'الهاتف بصيغة + دولية',
+                        'Phone in international + format',
+                      ),
+                    ),
+                  ),
+                  TextField(
+                    controller: savedNote,
+                    maxLength: 500,
+                    decoration: InputDecoration(
+                      labelText: customerText(
+                        dialogContext,
+                        'ملاحظة للمندوب (اختياري)',
+                        'Delivery note (optional)',
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext),
+              child: Text(customerText(dialogContext, 'إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              onPressed: () {
+                final fields = {
+                  'label': label.text.trim(),
+                  'address': savedAddress.text.trim(),
+                  'phone': savedPhone.text.trim(),
+                  'delivery_note': savedNote.text.trim(),
+                };
+                if (!validSavedDeliveryAddress(
+                  label: fields['label']!,
+                  address: fields['address']!,
+                  phone: fields['phone']!,
+                  note: fields['delivery_note']!,
+                )) {
+                  ScaffoldMessenger.of(dialogContext).showSnackBar(
+                    SnackBar(
+                      content: Text(
+                        customerText(
+                          dialogContext,
+                          'تحقق من الاسم والعنوان ورقم الهاتف الدولي.',
+                          'Check the label, address and international phone number.',
+                        ),
+                      ),
+                    ),
+                  );
+                  return;
+                }
+                Navigator.pop(dialogContext, fields);
+              },
+              child: Text(customerText(dialogContext, 'حفظ', 'Save')),
+            ),
+          ],
+        ),
+      );
+    } finally {
+      savedAddressEditorControllers.remove(label);
+      savedAddressEditorControllers.remove(savedAddress);
+      savedAddressEditorControllers.remove(savedPhone);
+      savedAddressEditorControllers.remove(savedNote);
+      label.dispose();
+      savedAddress.dispose();
+      savedPhone.dispose();
+      savedNote.dispose();
+    }
+  }
+
+  Future<void> _manageSavedAddresses() async {
+    if (editsLocked) return;
+    try {
+      await _refreshSavedAddresses();
+      if (!mounted || !checkoutScopeActive) return;
+      await showDialog<void>(
+        context: context,
+        builder: (dialogContext) => StatefulBuilder(
+          builder: (dialogContext, setDialogState) {
+            savedAddressDialogRefresh = setDialogState;
+            return AlertDialog(
+              title: Text(
+                customerText(
+                  dialogContext,
+                  'عناوين التوصيل المحفوظة',
+                  'Saved delivery addresses',
+                ),
+              ),
+              content: SizedBox(
+                width: 480,
+                child: !checkoutScopeActive
+                    ? Text(
+                        customerText(
+                          dialogContext,
+                          'سجّل الدخول مجددًا لعرض العناوين.',
+                          'Sign in again to view saved addresses.',
+                        ),
+                      )
+                    : savedAddresses.isEmpty
+                    ? Text(
+                        customerText(
+                          dialogContext,
+                          'لا توجد عناوين محفوظة.',
+                          'No saved addresses yet.',
+                        ),
+                      )
+                    : ListView(
+                        shrinkWrap: true,
+                        children: [
+                          for (final row in savedAddresses)
+                            ListTile(
+                              key: ValueKey(
+                                'saved-address-${row['address_id']}',
+                              ),
+                              title: Text('${row['label']}'),
+                              subtitle: Text(
+                                '${row['address']}\n${row['phone']}',
+                              ),
+                              isThreeLine: true,
+                              onTap: () {
+                                if (editsLocked) return;
+                                changed(() {
+                                  address.text = '${row['address']}';
+                                  phone.text = '${row['phone']}';
+                                  note.text =
+                                      row['delivery_note']?.toString() ?? '';
+                                });
+                                Navigator.pop(dialogContext);
+                              },
+                              trailing: Wrap(
+                                children: [
+                                  IconButton(
+                                    tooltip: customerText(
+                                      dialogContext,
+                                      'تعديل',
+                                      'Edit',
+                                    ),
+                                    onPressed: editsLocked
+                                        ? null
+                                        : () async {
+                                            final values =
+                                                await _editSavedAddress(
+                                                  existing: row,
+                                                );
+                                            if (values == null ||
+                                                !checkoutScopeActive) {
+                                              return;
+                                            }
+                                            await widget.client
+                                                .from(
+                                                  'customer_delivery_addresses',
+                                                )
+                                                .update(values)
+                                                .eq(
+                                                  'address_id',
+                                                  row['address_id'],
+                                                )
+                                                .eq(
+                                                  'customer_id',
+                                                  checkoutSession!.user.id,
+                                                );
+                                            requireCheckoutScope();
+                                            await _refreshSavedAddresses();
+                                            if (dialogContext.mounted) {
+                                              setDialogState(() {});
+                                            }
+                                          },
+                                    icon: const Icon(Icons.edit_outlined),
+                                  ),
+                                  IconButton(
+                                    tooltip: customerText(
+                                      dialogContext,
+                                      'حذف',
+                                      'Delete',
+                                    ),
+                                    onPressed: editsLocked
+                                        ? null
+                                        : () async {
+                                            final confirmed =
+                                                await showDialog<bool>(
+                                                  context: dialogContext,
+                                                  builder: (confirmContext) =>
+                                                      AlertDialog(
+                                                        title: Text(
+                                                          customerText(
+                                                            confirmContext,
+                                                            'حذف العنوان؟',
+                                                            'Delete this address?',
+                                                          ),
+                                                        ),
+                                                        content: Text(
+                                                          customerText(
+                                                            confirmContext,
+                                                            'سيُحذف هذا العنوان من حسابك فقط.',
+                                                            'This address will be removed from your account.',
+                                                          ),
+                                                        ),
+                                                        actions: [
+                                                          TextButton(
+                                                            onPressed: () =>
+                                                                Navigator.pop(
+                                                                  confirmContext,
+                                                                  false,
+                                                                ),
+                                                            child: Text(
+                                                              customerText(
+                                                                confirmContext,
+                                                                'إلغاء',
+                                                                'Cancel',
+                                                              ),
+                                                            ),
+                                                          ),
+                                                          FilledButton(
+                                                            onPressed: () =>
+                                                                Navigator.pop(
+                                                                  confirmContext,
+                                                                  true,
+                                                                ),
+                                                            child: Text(
+                                                              customerText(
+                                                                confirmContext,
+                                                                'حذف',
+                                                                'Delete',
+                                                              ),
+                                                            ),
+                                                          ),
+                                                        ],
+                                                      ),
+                                                );
+                                            if (confirmed != true ||
+                                                !checkoutScopeActive) {
+                                              return;
+                                            }
+                                            await widget.client
+                                                .from(
+                                                  'customer_delivery_addresses',
+                                                )
+                                                .delete()
+                                                .eq(
+                                                  'address_id',
+                                                  row['address_id'],
+                                                )
+                                                .eq(
+                                                  'customer_id',
+                                                  checkoutSession!.user.id,
+                                                );
+                                            requireCheckoutScope();
+                                            await _refreshSavedAddresses();
+                                            if (dialogContext.mounted) {
+                                              setDialogState(() {});
+                                            }
+                                          },
+                                    icon: const Icon(Icons.delete_outline),
+                                  ),
+                                ],
+                              ),
+                            ),
+                        ],
+                      ),
+              ),
+              actions: [
+                TextButton.icon(
+                  onPressed: editsLocked
+                      ? null
+                      : () async {
+                          final values = await _editSavedAddress();
+                          if (values == null || !checkoutScopeActive) return;
+                          await widget.client
+                              .from('customer_delivery_addresses')
+                              .insert({
+                                ...values,
+                                'delivery_note':
+                                    values['delivery_note']!.isEmpty
+                                    ? null
+                                    : values['delivery_note'],
+                                'customer_id': checkoutSession!.user.id,
+                              });
+                          requireCheckoutScope();
+                          await _refreshSavedAddresses();
+                          if (dialogContext.mounted) setDialogState(() {});
+                        },
+                  icon: const Icon(Icons.add),
+                  label: Text(
+                    customerText(dialogContext, 'إضافة عنوان', 'Add address'),
+                  ),
+                ),
+                TextButton(
+                  onPressed: () => Navigator.pop(dialogContext),
+                  child: Text(customerText(dialogContext, 'إغلاق', 'Close')),
+                ),
+              ],
+            );
+          },
+        ),
+      );
+      savedAddressDialogRefresh = null;
+    } catch (_) {
+      if (checkoutScopeActive) {
+        setState(
+          () => error = customerText(
+            context,
+            'تعذر تحميل أو حفظ العناوين. لم يتغير طلبك.',
+            'Could not load or save addresses. Your order was not changed.',
+          ),
+        );
+      }
+    }
+  }
+
   Future<void> load({bool background = false}) async {
     if (!checkoutScopeActive) return;
     try {
@@ -538,9 +1044,7 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
                     )['branch_id']);
       final rows = await widget.client
           .from('business_catalog_items')
-          .select(
-            'item_id,name,name_en,price,description,description_en',
-          )
+          .select('item_id,name,name_en,price,description,description_en')
           .eq('branch_id', requestedBranch)
           .eq('item_type', 'product')
           .eq('is_active', true)
@@ -1167,6 +1671,25 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
                             'Your address must be inside the selected service zone.',
                           ),
                         ),
+                        Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: OutlinedButton.icon(
+                            key: const ValueKey(
+                              'manage-saved-delivery-addresses',
+                            ),
+                            onPressed: editsLocked
+                                ? null
+                                : _manageSavedAddresses,
+                            icon: const Icon(Icons.bookmark_outline),
+                            label: Text(
+                              customerText(
+                                context,
+                                'اختيار أو إدارة العناوين المحفوظة',
+                                'Choose or manage saved addresses',
+                              ),
+                            ),
+                          ),
+                        ),
                         TextField(
                           controller: address,
                           enabled: !editsLocked,
@@ -1310,45 +1833,159 @@ class _FulfillmentShopScreenState extends State<FulfillmentShopScreen> {
 class FulfillmentOrdersScreen extends StatefulWidget {
   final SupabaseClient client;
   final String? role;
-  const FulfillmentOrdersScreen({super.key, required this.client, this.role});
+  final Map<String, dynamic> permissions;
+  const FulfillmentOrdersScreen({
+    super.key,
+    required this.client,
+    this.role,
+    this.permissions = const {},
+  });
   @override
   State<FulfillmentOrdersScreen> createState() =>
       _FulfillmentOrdersScreenState();
 }
 
 class _FulfillmentOrdersScreenState extends State<FulfillmentOrdersScreen> {
-  List<Map<String, dynamic>> rows = [], staff = [], notifications = [];
+  List<Map<String, dynamic>> rows = [], notifications = [];
+  final Map<String, List<Map<String, dynamic>>> staffByBranch = {};
   String? error;
+  bool staffLoadFailed = false;
   bool busy = false;
   Timer? timer;
-  bool get management => widget.role == 'owner' || widget.role == 'manager';
+  Timer? realtimeReload;
+  RealtimeChannel? fulfillmentChannel;
+  StreamSubscription<AuthState>? authChanges;
+  String? subscribedUserId;
+  int sessionGeneration = 0;
+  bool _loadInFlight = false, _loadPending = false;
+  final ApiRetryBackoff _fulfillmentReadBackoff = ApiRetryBackoff();
+  bool get management =>
+      widget.role == 'owner' ||
+      (widget.role == 'manager' &&
+          widget.permissions['booking_management'] == true);
+
+  bool assignedCourier(Map<String, dynamic> fulfillment) {
+    final actor = widget.client.auth.currentUser?.id;
+    return actor != null &&
+        fulfillment['courier_id'] == actor &&
+        (widget.role == 'employee' || widget.role == 'manager');
+  }
+
   @override
   void initState() {
     super.initState();
+    subscribedUserId = widget.client.auth.currentUser?.id;
     load();
-    timer = Timer.periodic(const Duration(seconds: 20), (_) => load());
+    _bindFulfillmentRealtime();
+    authChanges = widget.client.auth.onAuthStateChange.listen((_) {
+      final currentUserId = widget.client.auth.currentUser?.id;
+      if (currentUserId == subscribedUserId) return;
+      sessionGeneration++;
+      final previousChannel = fulfillmentChannel;
+      fulfillmentChannel = null;
+      subscribedUserId = currentUserId;
+      _fulfillmentReadBackoff.reset();
+      realtimeReload?.cancel();
+      if (previousChannel != null) {
+        unawaited(widget.client.removeChannel(previousChannel));
+      }
+      if (mounted) {
+        setState(() {
+          rows = [];
+          staffByBranch.clear();
+          staffLoadFailed = false;
+          notifications = [];
+          error = null;
+        });
+      }
+      _bindFulfillmentRealtime();
+      if (currentUserId != null) unawaited(load());
+    });
+    timer = Timer.periodic(const Duration(minutes: 2), (_) {
+      if (mounted &&
+          (ModalRoute.isCurrentOf(context) ?? true) &&
+          WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+        unawaited(load());
+      }
+    });
+  }
+
+  void _bindFulfillmentRealtime() {
+    final userId = subscribedUserId;
+    if (userId == null) return;
+    var channel = widget.client.channel('fulfillment-orders-$userId');
+    final filter = widget.role == null
+        ? PostgresChangeFilter(
+            type: PostgresChangeFilterType.eq,
+            column: 'customer_id',
+            value: userId,
+          )
+        : null;
+    channel = channel.onPostgresChanges(
+      event: PostgresChangeEvent.all,
+      schema: 'public',
+      table: 'business_order_fulfillments',
+      filter: filter,
+      callback: (_) {
+        realtimeReload?.cancel();
+        realtimeReload = Timer(
+          const Duration(milliseconds: 450),
+          () => unawaited(load()),
+        );
+      },
+    );
+    fulfillmentChannel = channel.subscribe();
   }
 
   @override
   void dispose() {
     timer?.cancel();
+    realtimeReload?.cancel();
+    authChanges?.cancel();
+    final channel = fulfillmentChannel;
+    if (channel != null) unawaited(widget.client.removeChannel(channel));
     super.dispose();
   }
 
   Future<void> load() async {
     if (busy) return;
+    if (_loadInFlight) {
+      _loadPending = true;
+      return;
+    }
+    if (!_fulfillmentReadBackoff.canAttempt(DateTime.now())) return;
+    final userId = widget.client.auth.currentUser?.id;
+    if (userId == null) return;
+    _loadInFlight = true;
+    final generation = sessionGeneration;
     try {
       final result = await widget.client
           .from('business_order_fulfillments')
           .select('*,business_orders(order_number)')
           .order('created_at', ascending: false)
           .limit(100);
-      final directory = management
-          ? await widget.client
-                .from('staff_profiles')
-                .select('user_id,full_name')
-                .eq('is_active', true)
-          : <Map<String, dynamic>>[];
+      final nextStaffByBranch = <String, List<Map<String, dynamic>>>{};
+      var nextStaffLoadFailed = false;
+      if (management) {
+        final branchIds = <String>{
+          ...List<Map<String, dynamic>>.from(result)
+              .map((row) => row['branch_id'])
+              .whereType<String>(),
+        };
+        for (final branchId in branchIds) {
+          try {
+            nextStaffByBranch[branchId] = await loadFulfillmentAssignmentStaff(
+              widget.client,
+              branchId,
+            );
+          } catch (_) {
+            // Keep order handling usable; update_product_fulfillment remains
+            // the authoritative branch and employee validation gate.
+            nextStaffByBranch[branchId] = const [];
+            nextStaffLoadFailed = true;
+          }
+        }
+      }
       final notices = widget.role == null
           ? await widget.client
                 .from('customer_order_notifications')
@@ -1358,16 +1995,32 @@ class _FulfillmentOrdersScreenState extends State<FulfillmentOrdersScreen> {
                 .order('created_at', ascending: false)
                 .limit(20)
           : <Map<String, dynamic>>[];
+      if (!mounted ||
+          generation != sessionGeneration ||
+          widget.client.auth.currentUser?.id != userId) {
+        return;
+      }
       if (mounted) {
+        _fulfillmentReadBackoff.reset();
         setState(() {
           rows = List<Map<String, dynamic>>.from(result);
-          staff = List<Map<String, dynamic>>.from(directory);
+          staffByBranch
+            ..clear()
+            ..addAll(nextStaffByBranch);
+          staffLoadFailed = nextStaffLoadFailed;
           notifications = List<Map<String, dynamic>>.from(notices);
           error = null;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => error = 'تعذر تحميل الطلبات. أعد التحديث.');
+      _fulfillmentReadBackoff.recordFailure(DateTime.now());
+      if (mounted) setState(() => error = 'load_failed');
+    } finally {
+      _loadInFlight = false;
+      if (mounted && _loadPending) {
+        _loadPending = false;
+        scheduleMicrotask(() => unawaited(load()));
+      }
     }
   }
 
@@ -1390,9 +2043,13 @@ class _FulfillmentOrdersScreenState extends State<FulfillmentOrdersScreen> {
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(
+          SnackBar(
             content: Text(
-              'تعذر التحديث. تحقق من الصلاحية والتكليف وحدّث الطلب.',
+              customerText(
+                context,
+                'تعذر التحديث. تحقق من الصلاحية والتكليف وحدّث الطلب.',
+                'Could not update. Check access and assignment, then refresh.',
+              ),
             ),
           ),
         );
@@ -1404,123 +2061,193 @@ class _FulfillmentOrdersScreenState extends State<FulfillmentOrdersScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => CustomerAdaptiveFrame(
-    enabled: widget.role == null,
-    title: customerText(context, 'تتبع الطلبات', 'Track orders'),
-    selected: 2,
-    appBar: AppBar(
-      title: const Text('التوصيل والاستلام'),
-      actions: [IconButton(onPressed: load, icon: const Icon(Icons.refresh))],
-    ),
-    body: ListView(
-      padding: const EdgeInsets.all(16),
-      children: [
-        if (error != null) Text(error!),
-        if (busy) const LinearProgressIndicator(),
-        if (rows.isEmpty) const Text('لا توجد طلبات توصيل أو استلام.'),
-        ...rows.map((f) {
-          final ref =
-              (f['business_orders'] as Map?)?['order_number']?.toString() ??
-              f['order_id'];
-          final status = f['status'] as String;
-          return Card(
-            child: Padding(
-              padding: const EdgeInsets.all(16),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    'طلب $ref',
-                    style: const TextStyle(fontWeight: FontWeight.bold),
-                  ),
-                  Text(
-                    '${fulfillmentLabels[status]} · ${f['fulfillment_method'] == 'delivery' ? 'توصيل' : 'استلام من المكان'}',
-                  ),
-                  Text(
-                    'المنتجات ${f['subtotal']} · الخصم ${f['discount']} · التوصيل ${f['delivery_fee']}\nالإجمالي ${f['total']} ج.م',
-                  ),
-                  if (f['fulfillment_method'] == 'delivery')
-                    Text('${f['zone_name']}\n${f['address']}\n${f['phone']}'),
-                  if (f['delivery_note'] != null) Text(f['delivery_note']),
-                  if (management &&
-                      !['delivered', 'cancelled'].contains(status))
-                    DropdownButtonFormField<String>(
-                      key: ValueKey('${f['order_id']}-${f['courier_id']}'),
-                      initialValue:
-                          staff.any((s) => s['user_id'] == f['courier_id'])
-                          ? f['courier_id']
-                          : null,
-                      decoration: const InputDecoration(
-                        labelText: 'الموظف أو مندوب التوصيل',
-                      ),
-                      items: staff
-                          .map(
-                            (s) => DropdownMenuItem(
-                              value: s['user_id'] as String,
-                              child: Text(
-                                '${s['full_name']} · ${(s['user_id'] as String).substring(28)}',
-                              ),
-                            ),
-                          )
-                          .toList(),
-                      onChanged: busy ? null : (id) => update(f, status, id),
-                    ),
-                  Wrap(
-                    spacing: 8,
-                    children: [
-                      if (management || widget.role == 'employee')
-                        ...fulfillmentNext(status, f['fulfillment_method'])
-                            .where(
-                              (s) =>
-                                  management ||
-                                  s != 'cancelled' && s != 'confirmed',
-                            )
-                            .map(
-                              (s) => OutlinedButton(
-                                onPressed: busy
-                                    ? null
-                                    : () => update(f, s, f['courier_id']),
-                                child: Text(fulfillmentLabels[s]!),
-                              ),
-                            ),
-                      if (widget.role == null &&
-                          ['new', 'confirmed'].contains(status))
-                        TextButton(
-                          onPressed: busy
-                              ? null
-                              : () => update(f, 'cancelled', f['courier_id']),
-                          child: const Text('إلغاء الطلب'),
-                        ),
-                    ],
-                  ),
-                  WhatsAppSupportButton(
-                    client: widget.client,
-                    reference: 'طلب $ref',
-                    branchId: f['branch_id'],
-                  ),
-                ],
-              ),
-            ),
-          );
-        }),
-        if (notifications.isNotEmpty) ...[
-          const Text(
-            'إشعارات تحديث الطلبات',
-            style: TextStyle(fontWeight: FontWeight.bold),
-          ),
-          ...notifications.map(
-            (n) => ListTile(
-              leading: const Icon(Icons.notifications_outlined),
-              title: Text(fulfillmentLabels[n['status']] ?? n['status']),
-              subtitle: Text(
-                '${(n['business_orders'] as Map?)?['order_number'] ?? ''} · ${n['created_at']}',
-              ),
-            ),
+  Widget build(BuildContext context) {
+    final arabic = Localizations.localeOf(context).languageCode == 'ar';
+    return CustomerAdaptiveFrame(
+      enabled: widget.role == null,
+      title: customerText(context, 'تتبع الطلبات', 'Track orders'),
+      selected: 2,
+      appBar: AppBar(
+        title: Text(
+          customerText(context, 'التوصيل والاستلام', 'Delivery & pickup'),
+        ),
+        actions: [
+          IconButton(
+            tooltip: customerText(context, 'تحديث', 'Refresh'),
+            onPressed: load,
+            icon: const Icon(Icons.refresh),
           ),
         ],
-      ],
-    ),
-  );
+      ),
+      body: ListView(
+        padding: const EdgeInsets.all(16),
+        children: [
+          if (error != null)
+            Text(
+              customerText(
+                context,
+                'تعذر تحميل الطلبات. أعد التحديث.',
+                'Could not load orders. Refresh and try again.',
+              ),
+            ),
+          if (management && staffLoadFailed)
+            Text(
+              customerText(
+                context,
+                'تعذر تحميل قائمة مندوبي هذا الفرع. يمكنك متابعة الطلبات وتحديثها بعد إعادة المحاولة.',
+                'Could not load this branch’s couriers. Orders remain available; refresh and try assigning again.',
+              ),
+            ),
+          if (busy) const LinearProgressIndicator(),
+          if (rows.isEmpty)
+            Text(
+              customerText(
+                context,
+                'لا توجد طلبات توصيل أو استلام.',
+                'There are no delivery or pickup orders.',
+              ),
+            ),
+          ...rows.map((f) {
+            final orderStaff = staffByBranch[f['branch_id']] ?? const [];
+            final courierWork = assignedCourier(f);
+            final ref =
+                (f['business_orders'] as Map?)?['order_number']?.toString() ??
+                f['order_id'];
+            final status = f['status'] as String;
+            return Card(
+              child: Padding(
+                padding: const EdgeInsets.all(16),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      customerText(context, 'طلب $ref', 'Order $ref'),
+                      style: const TextStyle(fontWeight: FontWeight.bold),
+                    ),
+                    Text(
+                      '${fulfillmentLabel(status, arabic: arabic)} · ${f['fulfillment_method'] == 'delivery' ? customerText(context, 'توصيل', 'Delivery') : customerText(context, 'استلام من المكان', 'Pickup')}',
+                    ),
+                    Text(
+                      '${customerText(context, 'المنتجات', 'Products')} ${f['subtotal']} · ${customerText(context, 'الخصم', 'Discount')} ${f['discount']} · ${customerText(context, 'التوصيل', 'Delivery fee')} ${f['delivery_fee']}\n${customerText(context, 'الإجمالي', 'Total')} ${f['total']} EGP',
+                    ),
+                    if (f['fulfillment_method'] == 'delivery')
+                      Text(
+                        '${f['zone_name']}\n${customerText(context, 'العنوان', 'Address')}: ${f['address']}\n${customerText(context, 'الهاتف', 'Phone')}: ${f['phone']}',
+                      ),
+                    if (f['delivery_note'] != null)
+                      Text(
+                        '${customerText(context, 'ملاحظة التوصيل', 'Delivery note')}: ${f['delivery_note']}',
+                      ),
+                    if (management &&
+                        !['delivered', 'cancelled'].contains(status))
+                      DropdownButtonFormField<String>(
+                        key: ValueKey('${f['order_id']}-${f['courier_id']}'),
+                        initialValue:
+                            orderStaff.any(
+                              (s) => s['user_id'] == f['courier_id'],
+                            )
+                            ? f['courier_id']
+                            : null,
+                        decoration: InputDecoration(
+                          labelText: customerText(
+                            context,
+                            'الموظف أو مندوب التوصيل',
+                            'Employee or courier',
+                          ),
+                        ),
+                        items: orderStaff
+                            .map(
+                              (s) => DropdownMenuItem(
+                                value: s['user_id'] as String,
+                                child: Text(
+                                  '${s['full_name']} · ${(s['user_id'] as String).substring(28)}',
+                                ),
+                              ),
+                            )
+                            .toList(),
+                        onChanged: busy ? null : (id) => update(f, status, id),
+                      ),
+                    Wrap(
+                      spacing: 8,
+                      children: [
+                        if (management || courierWork)
+                          ...fulfillmentNext(status, f['fulfillment_method'])
+                              .where(
+                                (s) =>
+                                    management ||
+                                    s != 'cancelled' && s != 'confirmed',
+                              )
+                              .map(
+                                (s) => OutlinedButton(
+                                  onPressed: busy
+                                      ? null
+                                      : () => update(f, s, f['courier_id']),
+                                  child: Text(
+                                    fulfillmentLabel(s, arabic: arabic),
+                                  ),
+                                ),
+                              ),
+                        if (widget.role == null &&
+                            ['new', 'confirmed'].contains(status))
+                          TextButton(
+                            onPressed: busy
+                                ? null
+                                : () async {
+                                    if (!await confirmCustomerProductOrderCancellation(
+                                          context,
+                                        ) ||
+                                        !mounted) {
+                                      return;
+                                    }
+                                    await update(
+                                      f,
+                                      'cancelled',
+                                      f['courier_id'],
+                                    );
+                                  },
+                            child: Text(
+                              customerText(
+                                context,
+                                'إلغاء الطلب',
+                                'Cancel order',
+                              ),
+                            ),
+                          ),
+                      ],
+                    ),
+                    WhatsAppSupportButton(
+                      client: widget.client,
+                      reference: customerText(
+                        context,
+                        'طلب $ref',
+                        'Order $ref',
+                      ),
+                      branchId: f['branch_id'],
+                    ),
+                  ],
+                ),
+              ),
+            );
+          }),
+          if (notifications.isNotEmpty) ...[
+            Text(
+              customerText(context, 'إشعارات تحديث الطلبات', 'Order updates'),
+              style: TextStyle(fontWeight: FontWeight.bold),
+            ),
+            ...notifications.map(
+              (n) => ListTile(
+                leading: const Icon(Icons.notifications_outlined),
+                title: Text(fulfillmentLabel(n['status'], arabic: arabic)),
+                subtitle: Text(
+                  '${(n['business_orders'] as Map?)?['order_number'] ?? ''} · ${n['created_at']}',
+                ),
+              ),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class ContactDeliverySettingsScreen extends StatefulWidget {
@@ -1533,13 +2260,16 @@ class ContactDeliverySettingsScreen extends StatefulWidget {
 
 class _ContactDeliverySettingsScreenState
     extends State<ContactDeliverySettingsScreen> {
+  String t(String ar, String en) =>
+      Localizations.localeOf(context).languageCode == 'ar' ? ar : en;
   final phone = TextEditingController(),
       message = TextEditingController(),
       minimum = TextEditingController(),
       zoneName = TextEditingController(),
       fee = TextEditingController();
   bool enabled = false, whatsapp = false, busy = false;
-  List<Map<String, dynamic>> zones = [];
+  List<Map<String, dynamic>> zones = [], branches = [];
+  String? selectedBranchId;
   String? error;
   @override
   void initState() {
@@ -1562,23 +2292,82 @@ class _ContactDeliverySettingsScreenState
           .select()
           .eq('id', true)
           .single();
+      final branchRows = List<Map<String, dynamic>>.from(
+        await widget.client
+            .from('business_branches')
+            .select(
+              'branch_id,name_ar,name_en,is_default,delivery_enabled,minimum_subtotal,is_active',
+            )
+            .order('name_ar'),
+      );
+      if (branchRows.isEmpty) throw StateError('No branches are configured');
+      final branchId = branchRows.any((b) => b['branch_id'] == selectedBranchId)
+          ? selectedBranchId!
+          : branchRows.firstWhere(
+                  (b) => b['is_default'] == true,
+                  orElse: () => branchRows.first,
+                )['branch_id']
+                as String;
+      final branch = branchRows.firstWhere((b) => b['branch_id'] == branchId);
       final z = await widget.client
           .from('business_delivery_zones')
           .select()
+          .eq('branch_id', branchId)
           .order('name');
       if (mounted) {
         setState(() {
-          enabled = s['delivery_enabled'];
+          branches = branchRows;
+          selectedBranchId = branchId;
+          enabled = branch['delivery_enabled'] == true;
           whatsapp = s['whatsapp_enabled'];
           phone.text = s['whatsapp_phone'];
           message.text = s['whatsapp_message'];
-          minimum.text = s['minimum_subtotal'].toString();
+          minimum.text = branch['minimum_subtotal'].toString();
           zones = List<Map<String, dynamic>>.from(z);
           error = null;
         });
       }
     } catch (_) {
-      if (mounted) setState(() => error = 'تعذر تحميل الإعدادات');
+      if (mounted) {
+        setState(
+          () => error = t('تعذر تحميل الإعدادات.', 'Could not load settings.'),
+        );
+      }
+    }
+  }
+
+  Future<void> selectBranch(String branchId) async {
+    if (busy || branchId == selectedBranchId) return;
+    setState(() {
+      busy = true;
+      selectedBranchId = branchId;
+      zones = [];
+      error = null;
+    });
+    try {
+      final branch = branches.firstWhere((b) => b['branch_id'] == branchId);
+      final z = await widget.client
+          .from('business_delivery_zones')
+          .select()
+          .eq('branch_id', branchId)
+          .order('name');
+      if (!mounted || selectedBranchId != branchId) return;
+      setState(() {
+        enabled = branch['delivery_enabled'] == true;
+        minimum.text = branch['minimum_subtotal'].toString();
+        zones = List<Map<String, dynamic>>.from(z);
+      });
+    } catch (_) {
+      if (mounted && selectedBranchId == branchId) {
+        setState(() {
+          error = t(
+            'تعذر تحميل إعدادات هذا الفرع.',
+            'Could not load this branch.',
+          );
+        });
+      }
+    } finally {
+      if (mounted) setState(() => busy = false);
     }
   }
 
@@ -1589,7 +2378,12 @@ class _ContactDeliverySettingsScreenState
       await load();
     } catch (_) {
       if (mounted) {
-        setState(() => error = 'تعذر الحفظ. تحقق من القيم وصلاحية المالك.');
+        setState(
+          () => error = t(
+            'تعذر الحفظ. تحقق من القيم وصلاحية المالك.',
+            'Could not save. Check the values and Owner permission.',
+          ),
+        );
       }
     } finally {
       if (mounted) setState(() => busy = false);
@@ -1598,45 +2392,108 @@ class _ContactDeliverySettingsScreenState
 
   @override
   Widget build(BuildContext context) => Scaffold(
-    appBar: AppBar(title: const Text('إعدادات التوصيل وواتساب')),
+    appBar: AppBar(
+      title: Text(t('إعدادات التوصيل وواتساب', 'Delivery & WhatsApp')),
+    ),
     body: ListView(
       padding: const EdgeInsets.all(20),
       children: [
         if (error != null)
           Text(error!, style: const TextStyle(color: Colors.red)),
         if (busy) const LinearProgressIndicator(),
+        DropdownButtonFormField<String>(
+          key: const ValueKey('delivery_settings_branch_selector'),
+          initialValue: selectedBranchId,
+          decoration: InputDecoration(labelText: t('الفرع', 'Branch')),
+          items: [
+            for (final branch in branches)
+              DropdownMenuItem(
+                value: branch['branch_id'] as String,
+                child: Text(
+                  Localizations.localeOf(context).languageCode == 'ar'
+                      ? '${branch['name_ar']}'
+                      : '${branch['name_en']}',
+                ),
+              ),
+          ],
+          onChanged: busy || branches.isEmpty
+              ? null
+              : (value) {
+                  if (value != null) selectBranch(value);
+                },
+        ),
         SwitchListTile(
           value: enabled,
-          title: const Text('تفعيل التوصيل'),
+          title: Text(
+            t('توصيل المنتجات لهذا الفرع', 'Product delivery for this branch'),
+          ),
           onChanged: (v) => setState(() => enabled = v),
         ),
         TextField(
+          key: const ValueKey('branch_delivery_minimum'),
           controller: minimum,
           keyboardType: TextInputType.number,
-          decoration: const InputDecoration(
-            labelText: 'حد أدنى لقيمة المنتجات قبل الخصم (0 بدون حد)',
+          decoration: InputDecoration(
+            labelText: t(
+              'حد أدنى لقيمة المنتجات قبل الخصم (0 بدون حد)',
+              'Minimum product subtotal before discount (0 means no limit)',
+            ),
           ),
         ),
         SwitchListTile(
           value: whatsapp,
-          title: const Text('تفعيل زر واتساب'),
+          title: Text(t('تفعيل زر واتساب', 'Enable WhatsApp button')),
           onChanged: (v) => setState(() => whatsapp = v),
         ),
         TextField(
           controller: phone,
-          decoration: const InputDecoration(
-            labelText: 'رقم واتساب دولي يبدأ بـ +',
+          decoration: InputDecoration(
+            labelText: t(
+              'رقم واتساب دولي يبدأ بـ +',
+              'International WhatsApp number starting with +',
+            ),
           ),
         ),
         TextField(
           controller: message,
           maxLength: 500,
           maxLines: 3,
-          decoration: const InputDecoration(
-            labelText: 'رسالة الترحيب العامة دون بيانات حساسة',
+          decoration: InputDecoration(
+            labelText: t(
+              'رسالة الترحيب العامة دون بيانات حساسة',
+              'Public welcome message; do not include sensitive data',
+            ),
           ),
         ),
         FilledButton(
+          key: const ValueKey('save_branch_delivery_settings'),
+          onPressed: busy
+              ? null
+              : () => run(() async {
+                  final branchId = selectedBranchId;
+                  if (branchId == null) throw StateError('Select a branch');
+                  final minimumValue = double.tryParse(
+                    _normalizeDeliveryDigits(minimum.text),
+                  );
+                  if (minimumValue == null ||
+                      !minimumValue.isFinite ||
+                      minimumValue < 0) {
+                    throw ArgumentError('Invalid minimum subtotal');
+                  }
+                  await widget.client
+                      .from('business_branches')
+                      .update({
+                        'delivery_enabled': enabled,
+                        'minimum_subtotal': minimumValue,
+                      })
+                      .eq('branch_id', branchId)
+                      .select()
+                      .single();
+                }),
+          child: Text(t('حفظ إعدادات الفرع', 'Save branch settings')),
+        ),
+        OutlinedButton(
+          key: const ValueKey('save_global_delivery_contact_settings'),
           onPressed: busy
               ? null
               : () => run(() async {
@@ -1646,8 +2503,6 @@ class _ContactDeliverySettingsScreenState
                   await widget.client
                       .from('business_contact_delivery_settings')
                       .update({
-                        'delivery_enabled': enabled,
-                        'minimum_subtotal': double.parse(minimum.text),
                         'whatsapp_enabled': whatsapp,
                         'whatsapp_phone': phone.text.trim(),
                         'whatsapp_message': message.text.trim(),
@@ -1657,14 +2512,16 @@ class _ContactDeliverySettingsScreenState
                       .select()
                       .single();
                 }),
-          child: const Text('حفظ الإعدادات'),
+          child: Text(
+            t('حفظ إعدادات التواصل العامة', 'Save global contact settings'),
+          ),
         ),
         const Divider(),
-        const Text('مناطق التوصيل ورسومها'),
+        Text(t('مناطق التوصيل ورسومها', 'Delivery zones & fees')),
         ...zones.map(
           (z) => ListTile(
             title: Text(z['name']),
-            subtitle: Text('${z['fee']} ج.م'),
+            subtitle: Text('${z['fee']} EGP'),
             trailing: Switch(
               value: z['is_active'],
               onChanged: busy
@@ -1673,7 +2530,8 @@ class _ContactDeliverySettingsScreenState
                       await widget.client
                           .from('business_delivery_zones')
                           .update({'is_active': v})
-                          .eq('zone_id', z['zone_id']);
+                          .eq('zone_id', z['zone_id'])
+                          .eq('branch_id', selectedBranchId!);
                     }),
             ),
             onTap: () async {
@@ -1682,25 +2540,33 @@ class _ContactDeliverySettingsScreenState
               final ok = await showDialog<bool>(
                 context: context,
                 builder: (c) => AlertDialog(
-                  title: const Text('تعديل المنطقة'),
+                  title: Text(t('تعديل المنطقة', 'Edit delivery zone')),
                   content: Column(
                     mainAxisSize: MainAxisSize.min,
                     children: [
-                      TextField(controller: zoneName),
+                      TextField(
+                        controller: zoneName,
+                        decoration: InputDecoration(
+                          labelText: t('اسم المنطقة', 'Zone name'),
+                        ),
+                      ),
                       TextField(
                         controller: fee,
                         keyboardType: TextInputType.number,
+                        decoration: InputDecoration(
+                          labelText: t('الرسوم بالجنيه', 'Fee in EGP'),
+                        ),
                       ),
                     ],
                   ),
                   actions: [
                     TextButton(
                       onPressed: () => Navigator.pop(c, false),
-                      child: const Text('إلغاء'),
+                      child: Text(t('إلغاء', 'Cancel')),
                     ),
                     FilledButton(
                       onPressed: () => Navigator.pop(c, true),
-                      child: const Text('حفظ'),
+                      child: Text(t('حفظ', 'Save')),
                     ),
                   ],
                 ),
@@ -1711,9 +2577,10 @@ class _ContactDeliverySettingsScreenState
                       .from('business_delivery_zones')
                       .update({
                         'name': zoneName.text.trim(),
-                        'fee': double.parse(fee.text),
+                        'fee': double.parse(_normalizeDeliveryDigits(fee.text)),
                       })
-                      .eq('zone_id', z['zone_id']);
+                      .eq('zone_id', z['zone_id'])
+                      .eq('branch_id', selectedBranchId!);
                 });
               }
               zoneName.clear();
@@ -1722,28 +2589,44 @@ class _ContactDeliverySettingsScreenState
           ),
         ),
         TextField(
+          key: const ValueKey('delivery_zone_name'),
           controller: zoneName,
-          decoration: const InputDecoration(
-            labelText: 'اسم منطقة جديدة وحدودها المعروفة',
+          decoration: InputDecoration(
+            labelText: t('اسم منطقة توصيل جديدة', 'New delivery zone name'),
           ),
         ),
         TextField(
+          key: const ValueKey('delivery_zone_fee'),
           controller: fee,
           keyboardType: TextInputType.number,
-          decoration: const InputDecoration(labelText: 'رسوم المنطقة'),
+          decoration: InputDecoration(
+            labelText: t('رسوم المنطقة بالجنيه', 'Zone fee in EGP'),
+          ),
         ),
         OutlinedButton(
-          onPressed: busy
+          onPressed: busy || selectedBranchId == null
               ? null
               : () => run(() async {
+                  final branchId = selectedBranchId!;
+                  final name = zoneName.text.trim();
+                  final amount = double.parse(
+                    _normalizeDeliveryDigits(fee.text),
+                  );
+                  if (name.length < 2 ||
+                      name.length > 120 ||
+                      !amount.isFinite ||
+                      amount < 0) {
+                    throw ArgumentError('Invalid delivery zone');
+                  }
                   await widget.client.from('business_delivery_zones').insert({
-                    'name': zoneName.text.trim(),
-                    'fee': double.parse(fee.text),
+                    'branch_id': branchId,
+                    'name': name,
+                    'fee': amount,
                   });
                   zoneName.clear();
                   fee.clear();
                 }),
-          child: const Text('إضافة منطقة'),
+          child: Text(t('إضافة منطقة', 'Add zone')),
         ),
       ],
     ),

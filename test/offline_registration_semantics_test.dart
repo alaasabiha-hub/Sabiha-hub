@@ -57,7 +57,7 @@ void main() {
           final api = AccessibleGateway();
           final store = fixture.MemoryRegistrationStore();
           await fixture.mount(tester, api, store, arabic: arabic, width: width);
-          await fixture.fill(tester);
+          await fixture.fill(tester, arabic: arabic);
           await fixture.press(tester, 'submit_registration');
           await reference(
             tester,

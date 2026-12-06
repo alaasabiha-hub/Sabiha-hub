@@ -1,9 +1,11 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'customer_visuals.dart';
+import 'customer_loyalty_balance.dart';
 import 'customer_booking_ui.dart'
     show bookingPaymentLabel, bookingAppointmentLabel;
 import 'invoice_presentation.dart' show invoiceDate;
@@ -14,8 +16,15 @@ final rewardWalletRevision = ValueNotifier<int>(0);
 void refreshRewardWallet() => rewardWalletRevision.value++;
 
 class CustomerRewardWallet extends StatefulWidget {
-  const CustomerRewardWallet({super.key, required this.client});
+  const CustomerRewardWallet({
+    super.key,
+    required this.client,
+    this.currentCustomerId,
+    this.authChanges,
+  });
   final SupabaseClient client;
+  final String? Function()? currentCustomerId;
+  final Stream<AuthState>? authChanges;
   @override
   State<CustomerRewardWallet> createState() => _WalletState();
 }
@@ -24,18 +33,43 @@ class _WalletState extends State<CustomerRewardWallet> {
   Map<String, dynamic>? data;
   bool busy = false, reloadPending = false;
   String? error;
+  int _identityRevision = 0, _requestRevision = 0;
+  late final StreamSubscription<AuthState> _authChanges;
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String a, String e) => ar ? a : e;
   @override
   void initState() {
     super.initState();
+    _customerId =
+        widget.currentCustomerId?.call() ?? widget.client.auth.currentUser?.id;
     rewardWalletRevision.addListener(load);
+    _authChanges = (widget.authChanges ?? widget.client.auth.onAuthStateChange)
+        .listen((_) {
+          final nextCustomerId =
+              widget.currentCustomerId?.call() ??
+              widget.client.auth.currentUser?.id;
+          if (nextCustomerId == _customerId) return;
+          _customerId = nextCustomerId;
+          _identityRevision++;
+          _requestRevision++;
+          reloadPending = false;
+          if (mounted) {
+            setState(() {
+              data = null;
+              error = null;
+            });
+          }
+          if (nextCustomerId != null) unawaited(load());
+        });
     load();
   }
+
+  String? _customerId;
 
   @override
   void dispose() {
     rewardWalletRevision.removeListener(load);
+    unawaited(_authChanges.cancel());
     super.dispose();
   }
 
@@ -44,19 +78,44 @@ class _WalletState extends State<CustomerRewardWallet> {
       reloadPending = true;
       return;
     }
+    final customerId =
+        widget.currentCustomerId?.call() ?? widget.client.auth.currentUser?.id;
+    final identity = _identityRevision;
+    final request = ++_requestRevision;
     setState(() => busy = true);
     try {
+      if (customerId == null) throw StateError('Customer sign-in required');
       final value = Map<String, dynamic>.from(
         await widget.client.rpc('get_my_reward_wallet') as Map,
       );
-      if (mounted) {
+      if (mounted &&
+          customerLoyaltyResponseIsCurrent(
+            requestedCustomerId: customerId,
+            activeCustomerId:
+                widget.currentCustomerId?.call() ??
+                widget.client.auth.currentUser?.id,
+            requestedIdentityRevision: identity,
+            activeIdentityRevision: _identityRevision,
+            requestRevision: request,
+            activeRequestRevision: _requestRevision,
+          )) {
         setState(() {
           data = value;
           error = null;
         });
       }
     } catch (_) {
-      if (mounted) {
+      if (mounted &&
+          customerLoyaltyResponseIsCurrent(
+            requestedCustomerId: customerId,
+            activeCustomerId:
+                widget.currentCustomerId?.call() ??
+                widget.client.auth.currentUser?.id,
+            requestedIdentityRevision: identity,
+            activeIdentityRevision: _identityRevision,
+            requestRevision: request,
+            activeRequestRevision: _requestRevision,
+          )) {
         setState(() {
           data = null;
           error = t(

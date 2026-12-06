@@ -33,6 +33,7 @@ class OwnerCatalogGateway extends ServiceCommissionGateway
           'get_owner_pos_catalog_layout',
           'save_owner_pos_catalog_layout',
           'attach_owner_catalog_image',
+          'count_inventory_stock',
         }.contains(name)) {
       throw StateError('Owner catalogue session unavailable');
     }
@@ -40,6 +41,7 @@ class OwnerCatalogGateway extends ServiceCommissionGateway
         .rpc(name, params: params)
         .timeout(const Duration(seconds: 25));
     if (!current) throw StateError('Owner session changed');
+    if (name == 'count_inventory_stock') return {'movement_id': result};
     final data = Map<String, dynamic>.from(result as Map);
     if (name == 'get_owner_catalog_items') {
       final items = List<Map<String, dynamic>>.from(data['items']);
@@ -59,9 +61,9 @@ class OwnerCatalogEditor extends StatefulWidget {
 }
 
 class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
-  Map<String, dynamic>? data, pending, imagePending;
+  Map<String, dynamic>? data, pending, imagePending, stockPending;
   final items = <Map<String, dynamic>>[];
-  String? selected, error;
+  String? selected, error, notice;
   String kind = 'service';
   bool enabled = true, published = false, busy = false, invalid = false;
   int epoch = 0;
@@ -69,11 +71,18 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     for (final key in [
       'name',
       'name_en',
+      'description',
+      'description_en',
       'price',
       'duration_minutes',
+      'staffing_units',
+      'supplier_lead_time_days',
+      'minimum_order_quantity',
       'category',
       'image_url',
       'reason',
+      'stock_quantity',
+      'stock_reason',
     ])
       key: TextEditingController(),
   };
@@ -86,6 +95,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
       !invalid &&
       pending == null &&
       imagePending == null &&
+      stockPending == null &&
       widget.gateway.current;
   String number(String s) =>
       s.trim().replaceAll('٫', '.').replaceAllMapped(RegExp('[٠-٩۰-۹]'), (m) {
@@ -105,6 +115,8 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
           data = null;
           items.clear();
           pending = imagePending = null;
+          stockPending = null;
+          notice = null;
           for (final c in fields.values) {
             c.clear();
           }
@@ -134,21 +146,30 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     enabled = item?['is_active'] ?? true;
     published = item?['is_public'] ?? false;
     for (final key in fields.keys) {
-      fields[key]!.text =
-          '${item?[key] ?? (key == 'duration_minutes' ? 60 : '')}';
+      final fallback = switch (key) {
+        'duration_minutes' => 60,
+        'staffing_units' => 1,
+        'supplier_lead_time_days' => 0,
+        'minimum_order_quantity' => 1,
+        'stock_quantity' => 0,
+        _ => '',
+      };
+      fields[key]!.text = '${item?[key] ?? fallback}';
     }
     fields['reason']!.clear();
+    fields['stock_reason']!.clear();
     final classes = List<Map<String, dynamic>>.from(
       data?['vehicle_classes'] ?? const [],
     ).where((x) => x['is_active'] == true).toList();
     final prices = Map<String, dynamic>.from(
       item?['vehicle_prices'] ?? const {},
     );
-    final legacyPrice = kind == 'service' ? (item?['price'] ?? '') : '';
     for (final vehicleClass in classes) {
       final code = vehicleClass['class_code'] as String;
       vehiclePriceFields.putIfAbsent(code, TextEditingController.new);
-      vehiclePriceFields[code]!.text = '${prices[code] ?? legacyPrice}';
+      // A catalogue/base price is not an approved vehicle-class price. Keep
+      // missing branch rates visibly blank so an owner must set each one.
+      vehiclePriceFields[code]!.text = '${prices[code] ?? ''}';
     }
   }
 
@@ -247,7 +268,138 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
   Future<void> save() async {
     if (!widget.gateway.current || busy || invalid) return;
     final generation = epoch;
-    setState(() => busy = true);
+    final arabicName = fields['name']!.text.trim();
+    final englishName = fields['name_en']!.text.trim();
+    final basePrice = num.tryParse(number(fields['price']!.text));
+    final duration = int.tryParse(number(fields['duration_minutes']!.text));
+    final staffingUnits = kind == 'service'
+        ? int.tryParse(number(fields['staffing_units']!.text))
+        : null;
+    final supplierLeadTime = kind == 'product'
+        ? int.tryParse(number(fields['supplier_lead_time_days']!.text))
+        : null;
+    final minimumOrder = kind == 'product'
+        ? int.tryParse(number(fields['minimum_order_quantity']!.text))
+        : null;
+    final reason = fields['reason']!.text.trim();
+    final existingStock = int.tryParse('${row?['stock_quantity'] ?? 0}') ?? 0;
+    final requestedStock = kind == 'product'
+        ? int.tryParse(number(fields['stock_quantity']!.text))
+        : null;
+    if (arabicName.isEmpty || englishName.isEmpty) {
+      setState(() {
+        error = t(
+          'أدخل الاسم بالعربية والإنجليزية.',
+          'Enter both Arabic and English names.',
+        );
+        notice = null;
+      });
+      return;
+    }
+    if (basePrice == null ||
+        !basePrice.isFinite ||
+        basePrice < 0 ||
+        duration == null ||
+        duration < 1 ||
+        duration > 1440) {
+      setState(() {
+        error = t(
+          'راجع السعر والمدة المدخلين.',
+          'Check the entered price and duration.',
+        );
+        notice = null;
+      });
+      return;
+    }
+    if (kind == 'service') {
+      final missing = <String>[];
+      for (final vehicleClass in List<Map<String, dynamic>>.from(
+        data?['vehicle_classes'] ?? const [],
+      ).where((x) => x['is_active'] == true)) {
+        final code = '${vehicleClass['class_code']}';
+        final parsed = num.tryParse(
+          number(vehiclePriceFields[code]?.text ?? ''),
+        );
+        if (parsed == null ||
+            !parsed.isFinite ||
+            parsed < 0 ||
+            parsed * 100 != (parsed * 100).roundToDouble()) {
+          missing.add(
+            '${ar ? vehicleClass['name_ar'] : vehicleClass['name_en']}',
+          );
+        }
+      }
+      if (missing.isNotEmpty) {
+        setState(() {
+          error = t(
+            'لا يمكن حفظ الخدمة أو تفعيلها قبل إدخال سعر صحيح لكل فئة نشطة: ${missing.join('، ')}.',
+            'This service cannot be saved or activated until each active vehicle class has an explicit valid price: ${missing.join(', ')}.',
+          );
+          notice = null;
+        });
+        return;
+      }
+    }
+    if ((kind == 'service' &&
+            (staffingUnits == null ||
+                staffingUnits < 1 ||
+                staffingUnits > 50)) ||
+        (kind == 'product' &&
+            (supplierLeadTime == null ||
+                supplierLeadTime < 0 ||
+                supplierLeadTime > 365 ||
+                minimumOrder == null ||
+                minimumOrder < 1 ||
+                minimumOrder > 1000000))) {
+      setState(() {
+        error = t(
+          'راجع عدد العمال أو بيانات مهلة التوريد والحد الأدنى للطلب.',
+          'Check the staffing count, supplier lead time, and minimum order quantity.',
+        );
+        notice = null;
+      });
+      return;
+    }
+    if (reason.length < 5) {
+      setState(() {
+        error = t(
+          'اكتب سبب التعديل (5 أحرف على الأقل).',
+          'Enter a reason (at least 5 characters).',
+        );
+        notice = null;
+      });
+      return;
+    }
+    if (kind == 'product' &&
+        (requestedStock == null ||
+            requestedStock < 0 ||
+            requestedStock > 10000000)) {
+      setState(() {
+        error = t(
+          'أدخل رصيدًا صحيحًا بين صفر و10,000,000.',
+          'Enter a valid stock count between 0 and 10,000,000.',
+        );
+        notice = null;
+      });
+      return;
+    }
+    if (kind == 'product' &&
+        requestedStock != existingStock &&
+        fields['stock_reason']!.text.trim().length < 5) {
+      setState(() {
+        error = t(
+          'اكتب سبب الجرد الفعلي (5 أحرف على الأقل).',
+          'Enter a physical count reason (at least 5 characters).',
+        );
+        notice = null;
+      });
+      return;
+    }
+    setState(() {
+      error = null;
+      notice = null;
+      busy = true;
+    });
     try {
       pending ??= Map<String, dynamic>.from(
         jsonDecode(
@@ -258,12 +410,19 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
             'p_expected_revision': row?['revision'],
             'p_spec': {
               'item_type': kind,
-              'name': fields['name']!.text.trim(),
-              'name_en': fields['name_en']!.text.trim(),
-              'price': num.parse(number(fields['price']!.text)),
-              'duration_minutes': int.parse(
-                number(fields['duration_minutes']!.text),
-              ),
+              'name': arabicName,
+              'name_en': englishName,
+              'description': fields['description']!.text.trim().isEmpty
+                  ? null
+                  : fields['description']!.text.trim(),
+              'description_en': fields['description_en']!.text.trim().isEmpty
+                  ? null
+                  : fields['description_en']!.text.trim(),
+              'price': basePrice,
+              'duration_minutes': duration,
+              'staffing_units': staffingUnits,
+              'supplier_lead_time_days': supplierLeadTime,
+              'minimum_order_quantity': minimumOrder,
               'category': fields['category']!.text.trim().isEmpty
                   ? null
                   : fields['category']!.text.trim(),
@@ -279,7 +438,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
       );
       final payload = pending!;
       final prices = kind == 'service'
-          ? data!['vehicle_classes']
+          ? List<Map<String, dynamic>>.from(data!['vehicle_classes'])
                 .where((x) => x['is_active'] == true)
                 .map<Map<String, dynamic>>(
                   (x) => {
@@ -306,6 +465,39 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
       selected = result['item_id'];
       pending = null;
       error = null;
+      notice = t('تأكد حفظ بيانات الكتالوج.', 'Catalogue save was confirmed.');
+      if (kind == 'product' &&
+          requestedStock != null &&
+          requestedStock != existingStock) {
+        stockPending ??= {
+          'p_request': newOrderRequestId(),
+          'p_item': result['item_id'],
+          'p_count': requestedStock,
+          'p_reason': fields['stock_reason']!.text.trim(),
+        };
+        try {
+          final receipt = await widget.gateway.call(
+            'count_inventory_stock',
+            stockPending!,
+          );
+          if (receipt['movement_id'] == null) {
+            throw StateError('Missing inventory receipt');
+          }
+          stockPending = null;
+          notice = t(
+            'تم حفظ المنتج ورصيد المخزون في سجل الجرد.',
+            'Product and stock were saved in the inventory ledger.',
+          );
+        } catch (_) {
+          if (mounted && generation == epoch) {
+            error = t(
+              'حُفظ المنتج، لكن تعذر تأكيد رصيد المخزون. أعد محاولة نفس حركة الجرد.',
+              'Product saved, but stock was not confirmed. Retry the same stock-count request.',
+            );
+            notice = null;
+          }
+        }
+      }
     } catch (e) {
       if (mounted && generation == epoch) {
         if (e is FormatException ||
@@ -314,15 +506,118 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                     .hasMatch(e.code ?? '')) {
           pending = null;
         }
-        error = t(
-          'تعذر الحفظ. راجع البيانات أو أعد تحميل الإصدار الحالي؛ الطلب غير المؤكد يحتفظ برقمه.',
-          'Unable to save. Check values or reload the current revision; uncertain requests retain their ID.',
-        );
+        notice = null;
+        error = _friendlySaveError(e);
       }
     } finally {
       if (mounted && generation == epoch) setState(() => busy = false);
     }
     if (mounted && generation == epoch && pending == null && error == null) {
+      await load();
+    }
+  }
+
+  Future<void> toggleCatalogItemStatus(Map<String, dynamic> item) async {
+    if (!editable) return;
+    final wasActive = item['is_active'] == true;
+    final result = await showDialog<Map<String, dynamic>>(
+      context: context,
+      builder: (_) => _CatalogStatusDialog(
+        title: wasActive
+            ? t('إيقاف الخدمة أو المنتج', 'Deactivate catalogue item')
+            : t('إعادة تفعيل الخدمة أو المنتج', 'Reactivate catalogue item'),
+        description: t(
+          'سيبقى السجل والفواتير السابقة محفوظة. اكتب سبب التغيير (5 أحرف على الأقل).',
+          'The record and prior invoices stay preserved. Enter a reason (at least 5 characters).',
+        ),
+        reasonLabel: t('سبب التغيير', 'Reason for change'),
+        cancelLabel: t('إلغاء', 'Cancel'),
+        confirmLabel: wasActive
+            ? t('إيقاف', 'Deactivate')
+            : t('تفعيل', 'Reactivate'),
+      ),
+    );
+    if (!mounted || result?['confirmed'] != true) return;
+    final auditReason = '${result?['reason'] ?? ''}'.trim();
+    if (auditReason.length < 5) {
+      setState(() {
+        error = t(
+          'اكتب سبب التغيير (5 أحرف على الأقل).',
+          'Enter a reason (at least 5 characters).',
+        );
+        notice = null;
+      });
+      return;
+    }
+    setState(() {
+      choose(item['item_id'] as String);
+      enabled = !wasActive;
+      fields['reason']!.text = auditReason;
+    });
+    await save();
+  }
+
+  String _friendlySaveError(Object error) {
+    final code = error is PostgrestException ? error.code : null;
+    if (code == '42501') {
+      return t(
+        'هذه العملية متاحة للمالك فقط في هذا الفرع.',
+        'Only the branch owner can edit this catalogue.',
+      );
+    }
+    if (code == '40001') {
+      return t(
+        'تغيرت بيانات الخدمة أو المنتج. أعد تحميلها قبل الحفظ.',
+        'This item changed elsewhere. Reload it before saving.',
+      );
+    }
+    if (code == '22023' ||
+        code?.startsWith('22') == true ||
+        code?.startsWith('23') == true) {
+      return t(
+        'راجع الاسمَين والسعر والمدة وسبب التعديل وأسعار فئات السيارة.',
+        'Check both names, price, duration, reason, and each vehicle-class price.',
+      );
+    }
+    return t(
+      'تعذر تأكيد الحفظ. بقيت البيانات المدخلة؛ تحقق من الاتصال والصلاحية ثم أعد المحاولة.',
+      'Save could not be confirmed. Your entries are preserved; check connection and access, then retry.',
+    );
+  }
+
+  Future<void> retryStockCount() async {
+    final request = stockPending;
+    if (request == null || busy || !widget.gateway.current) return;
+    final generation = epoch;
+    setState(() {
+      busy = true;
+      error = null;
+    });
+    try {
+      final receipt = await widget.gateway.call(
+        'count_inventory_stock',
+        request,
+      );
+      if (receipt['movement_id'] == null) {
+        throw StateError('Missing inventory receipt');
+      }
+      if (!mounted || generation != epoch) return;
+      stockPending = null;
+      notice = t('تم تأكيد حفظ رصيد المخزون.', 'Stock count was confirmed.');
+    } catch (_) {
+      if (mounted && generation == epoch) {
+        error = t(
+          'تعذر تأكيد الجرد. بقي الطلب نفسه محفوظًا لإعادة المحاولة.',
+          'Stock count could not be confirmed. The same request is ready to retry.',
+        );
+      }
+    } finally {
+      if (mounted && generation == epoch) setState(() => busy = false);
+    }
+    if (mounted &&
+        generation == epoch &&
+        stockPending == null &&
+        error == null) {
       await load();
     }
   }
@@ -426,6 +721,16 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
             children: [
               if (busy) const LinearProgressIndicator(),
               if (error != null) Text(error!),
+              if (notice != null)
+                Semantics(
+                  liveRegion: true,
+                  child: Text(
+                    notice!,
+                    style: TextStyle(
+                      color: Theme.of(context).colorScheme.primary,
+                    ),
+                  ),
+                ),
               Text(
                 t(
                   'تعديلات الكتالوج تؤثر في المبيعات الجديدة فقط. المخزون يُدار من حركات المخزون، والفواتير الصادرة لا تتغير.',
@@ -451,6 +756,60 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                     ),
                   ),
                 ),
+                if (items.isNotEmpty) ...[
+                  const SizedBox(height: 10),
+                  Text(
+                    t(
+                      'الخدمات والمنتجات الحالية',
+                      'Existing services and products',
+                    ),
+                    style: Theme.of(context).textTheme.titleSmall,
+                  ),
+                  for (final item in items)
+                    ListTile(
+                      key: ValueKey('owner_catalog_row_${item['item_id']}'),
+                      dense: true,
+                      contentPadding: EdgeInsets.zero,
+                      title: Text(
+                        '${ar ? item['name'] : item['name_en'] ?? item['name']}',
+                      ),
+                      subtitle: Text(_catalogItemSummary(item)),
+                      trailing: Row(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          IconButton(
+                            key: ValueKey(
+                              'owner_catalog_edit_${item['item_id']}',
+                            ),
+                            tooltip: t('تعديل', 'Edit'),
+                            onPressed: editable
+                                ? () => setState(
+                                    () => choose(item['item_id'] as String),
+                                  )
+                                : null,
+                            icon: const Icon(Icons.edit_outlined, size: 18),
+                          ),
+                          IconButton(
+                            key: ValueKey(
+                              'owner_catalog_status_${item['item_id']}',
+                            ),
+                            tooltip: item['is_active'] == true
+                                ? t('إيقاف', 'Deactivate')
+                                : t('إعادة التفعيل', 'Reactivate'),
+                            onPressed: editable
+                                ? () => toggleCatalogItemStatus(item)
+                                : null,
+                            icon: Icon(
+                              item['is_active'] == true
+                                  ? Icons.pause_circle_outline
+                                  : Icons.play_circle_outline,
+                              size: 18,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                ],
                 DropdownButtonFormField<String>(
                   key: ValueKey('owner_catalog_$selected'),
                   initialValue: selected ?? '',
@@ -500,8 +859,32 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                 for (final field in [
                   ('name', 'الاسم بالعربية', 'Arabic name'),
                   ('name_en', 'الاسم بالإنجليزية', 'English name'),
+                  ('description', 'الوصف بالعربية', 'Arabic description'),
+                  (
+                    'description_en',
+                    'الوصف بالإنجليزية',
+                    'English description',
+                  ),
                   ('price', 'السعر بالجنيه المصري', 'Price in EGP'),
                   ('duration_minutes', 'المدة بالدقائق', 'Duration in minutes'),
+                  if (kind == 'service')
+                    (
+                      'staffing_units',
+                      'العمال المطلوبون بالتزامن',
+                      'Workers needed concurrently',
+                    ),
+                  if (kind == 'product') ...[
+                    (
+                      'supplier_lead_time_days',
+                      'مهلة التوريد بالأيام',
+                      'Supplier lead time (days)',
+                    ),
+                    (
+                      'minimum_order_quantity',
+                      'الحد الأدنى لكمية الطلب',
+                      'Minimum order quantity',
+                    ),
+                  ],
                   ('category', 'وصف التصنيف', 'Category description'),
                   (
                     'image_url',
@@ -515,8 +898,21 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                     controller: fields[field.$1],
                     onChanged: (_) => setState(() {}),
                     enabled: editable,
+                    maxLines:
+                        const [
+                          'description',
+                          'description_en',
+                        ].contains(field.$1)
+                        ? 3
+                        : 1,
                     keyboardType:
-                        const ['price', 'duration_minutes'].contains(field.$1)
+                        const [
+                          'price',
+                          'duration_minutes',
+                          'staffing_units',
+                          'supplier_lead_time_days',
+                          'minimum_order_quantity',
+                        ].contains(field.$1)
                         ? TextInputType.number
                         : TextInputType.text,
                     decoration: InputDecoration(
@@ -544,8 +940,8 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                   ),
                   Text(
                     t(
-                      'السعر القديم يُعرض كبداية للفئات الجديدة فقط. راجع كل سعر قبل الحفظ؛ لا يوجد رجوع تلقائي للسعر الموحد عند غياب سعر فئة.',
-                      'The legacy price is shown as an initial value for each class. Review every rate before saving; missing class prices never fall back silently.',
+                      'السعر العام لا يُستخدم تلقائيًا لفئات السيارات. أدخل سعرًا صريحًا لكل فئة نشطة؛ لا يُحفظ أو يُفعّل أي سعر ناقص.',
+                      'The catalogue price is never copied into vehicle classes. Enter an explicit price for every active class; incomplete service pricing cannot be saved or activated.',
                     ),
                   ),
                   for (final vehicleClass in List<Map<String, dynamic>>.from(
@@ -566,6 +962,45 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                       decoration: InputDecoration(
                         labelText:
                             '${ar ? vehicleClass['name_ar'] : vehicleClass['name_en']} · EGP',
+                      ),
+                    ),
+                ],
+                if (kind == 'product') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    key: const ValueKey('owner_catalog_stock_quantity'),
+                    controller: fields['stock_quantity'],
+                    enabled: editable,
+                    keyboardType: TextInputType.number,
+                    decoration: InputDecoration(
+                      labelText: t(
+                        'الرصيد المعدود فعليًا',
+                        'Physical stock count',
+                      ),
+                      helperText: t(
+                        'يُحفظ عبر سجل الجرد، وليس كتعديل مباشر على المخزون.',
+                        'Saved through the inventory ledger, not as a direct stock edit.',
+                      ),
+                    ),
+                  ),
+                  TextField(
+                    key: const ValueKey('owner_catalog_stock_reason'),
+                    controller: fields['stock_reason'],
+                    enabled: editable,
+                    decoration: InputDecoration(
+                      labelText: t(
+                        'سبب الجرد الفعلي',
+                        'Reason for stock count',
+                      ),
+                    ),
+                  ),
+                  if (stockPending != null)
+                    FilledButton.icon(
+                      key: const ValueKey('owner_catalog_retry_stock'),
+                      onPressed: busy ? null : retryStockCount,
+                      icon: const Icon(Icons.inventory_2_outlined, size: 18),
+                      label: Text(
+                        t('إعادة محاولة حفظ المخزون', 'Retry stock save'),
                       ),
                     ),
                 ],
@@ -638,5 +1073,93 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
               ],
             ],
           ),
+  );
+
+  String _catalogItemSummary(Map<String, dynamic> item) {
+    final kindLabel = item['item_type'] == 'service'
+        ? t('خدمة', 'Service')
+        : t('منتج', 'Product');
+    final activeLabel = item['is_active'] == true
+        ? t('نشط', 'Active')
+        : t('متوقف', 'Inactive');
+    final parts = <String>['$kindLabel · ${item['price']} EGP · $activeLabel'];
+    if (item['item_type'] == 'service') {
+      final prices = Map<String, dynamic>.from(
+        item['vehicle_prices'] ?? const {},
+      );
+      final missing = List<Map<String, dynamic>>.from(
+        data?['vehicle_classes'] ?? const [],
+      ).where((c) => c['is_active'] == true && prices[c['class_code']] == null);
+      final missingNames = missing
+          .map((c) => '${ar ? c['name_ar'] : c['name_en']}')
+          .toList();
+      if (missingNames.isNotEmpty) {
+        parts.add(
+          t(
+            'سعر مفقود: ${missingNames.join('، ')}',
+            'Missing class price: ${missingNames.join(', ')}',
+          ),
+        );
+      }
+    }
+    return parts.join(' · ');
+  }
+}
+
+class _CatalogStatusDialog extends StatefulWidget {
+  const _CatalogStatusDialog({
+    required this.title,
+    required this.description,
+    required this.reasonLabel,
+    required this.cancelLabel,
+    required this.confirmLabel,
+  });
+
+  final String title, description, reasonLabel, cancelLabel, confirmLabel;
+
+  @override
+  State<_CatalogStatusDialog> createState() => _CatalogStatusDialogState();
+}
+
+class _CatalogStatusDialogState extends State<_CatalogStatusDialog> {
+  final reason = TextEditingController();
+
+  @override
+  void dispose() {
+    reason.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+    title: Text(widget.title),
+    content: Column(
+      mainAxisSize: MainAxisSize.min,
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Text(widget.description),
+        const SizedBox(height: 12),
+        TextField(
+          key: const ValueKey('owner_catalog_status_reason'),
+          controller: reason,
+          autofocus: true,
+          decoration: InputDecoration(labelText: widget.reasonLabel),
+        ),
+      ],
+    ),
+    actions: [
+      TextButton(
+        onPressed: () => Navigator.pop(context),
+        child: Text(widget.cancelLabel),
+      ),
+      FilledButton(
+        key: const ValueKey('owner_catalog_status_confirm'),
+        onPressed: () => Navigator.pop(context, {
+          'confirmed': true,
+          'reason': reason.text.trim(),
+        }),
+        child: Text(widget.confirmLabel),
+      ),
+    ],
   );
 }

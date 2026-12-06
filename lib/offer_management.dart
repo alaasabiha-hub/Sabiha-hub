@@ -17,15 +17,16 @@ class OfferManagementScreen extends StatefulWidget {
 
 class _OfferManagementScreenState extends State<OfferManagementScreen> {
   Map<String, dynamic>? data;
-  bool failed = false;
+  List<Map<String, dynamic>> branches = [];
+  String? selectedBranch;
+  bool failed = false, loading = false;
   List<Map<String, dynamic>> rows(String key) {
     final result = List<Map<String, dynamic>>.from(data?[key] ?? []);
     // The owner promotions RPC can repeat a catalogue item when joined to
     // branch or class-price rows. Dropdown values must be unique in Flutter.
-    return key == 'services'
-        ? uniqueDropdownRows(result, 'item_id')
-        : result;
+    return key == 'services' ? uniqueDropdownRows(result, 'item_id') : result;
   }
+
   @override
   void initState() {
     super.initState();
@@ -33,12 +34,37 @@ class _OfferManagementScreenState extends State<OfferManagementScreen> {
   }
 
   Future<void> load() async {
+    if (loading) return;
+    setState(() {
+      loading = true;
+      failed = false;
+    });
     try {
-      final result = Map<String, dynamic>.from(
-        await widget.client.rpc('get_owner_promotions'),
+      final branchRows = List<Map<String, dynamic>>.from(
+        await widget.client
+            .from('business_branches')
+            .select('branch_id,name_ar,name_en,is_default,is_active')
+            .order('name_en'),
       );
+      final defaultBranch = await widget.client.rpc('default_branch_id');
+      final branch = selectedBranch ?? defaultBranch?.toString();
+      if (branch == null ||
+          !branchRows.any((row) => row['branch_id'] == branch)) {
+        throw StateError('Selected owner branch is unavailable');
+      }
+      final result = Map<String, dynamic>.from(
+        await widget.client.rpc(
+          'get_owner_promotions_for_branch',
+          params: {'p_branch': branch},
+        ),
+      );
+      if (result['branch_id'] != branch) {
+        throw StateError('Owner promotion response branch mismatch');
+      }
       if (mounted) {
         setState(() {
+          branches = branchRows;
+          selectedBranch = branch;
           data = result;
           failed = false;
         });
@@ -50,7 +76,29 @@ class _OfferManagementScreenState extends State<OfferManagementScreen> {
           failed = true;
         });
       }
+    } finally {
+      if (mounted) setState(() => loading = false);
     }
+  }
+
+  Future<void> selectBranch(String branch) async {
+    if (loading || branch == selectedBranch) return;
+    setState(() {
+      selectedBranch = branch;
+      data = null;
+      failed = false;
+    });
+    await load();
+  }
+
+  String branchLabel(BuildContext context, Map<String, dynamic> branch) {
+    final arabic = Localizations.localeOf(context).languageCode == 'ar';
+    final name = arabic ? branch['name_ar'] : branch['name_en'];
+    final fallback = arabic ? branch['name_en'] : branch['name_ar'];
+    final inactive = branch['is_active'] == true
+        ? ''
+        : _t(context, ' · متوقف', ' · inactive');
+    return '${name ?? fallback ?? branch['branch_id']}$inactive';
   }
 
   Future<void> edit({
@@ -63,6 +111,7 @@ class _OfferManagementScreenState extends State<OfferManagementScreen> {
       barrierDismissible: false,
       builder: (_) => _PromotionEditor(
         client: widget.client,
+        branch: selectedBranch!,
         services: rows('services'),
         initialService: service,
         initialOffer: offer,
@@ -105,11 +154,42 @@ class _OfferManagementScreenState extends State<OfferManagementScreen> {
             child: ListView(
               padding: const EdgeInsets.all(20),
               children: [
+                if (loading) const LinearProgressIndicator(),
+                if (branches.length > 1)
+                  DropdownButtonFormField<String>(
+                    key: ValueKey('promotion-branch-$selectedBranch'),
+                    initialValue: selectedBranch,
+                    decoration: InputDecoration(
+                      labelText: _t(
+                        context,
+                        'فرع الأسعار والعروض',
+                        'Pricing & offers branch',
+                      ),
+                    ),
+                    items: [
+                      for (final branch in branches)
+                        DropdownMenuItem<String>(
+                          value: branch['branch_id'] as String,
+                          child: Text(branchLabel(context, branch)),
+                        ),
+                    ],
+                    onChanged: loading || selectedBranch == null
+                        ? null
+                        : (value) {
+                            if (value != null) selectBranch(value);
+                          },
+                  )
+                else if (branches.isNotEmpty)
+                  ListTile(
+                    leading: const Icon(Icons.store_outlined),
+                    title: Text(_t(context, 'الفرع', 'Branch')),
+                    subtitle: Text(branchLabel(context, branches.first)),
+                  ),
                 Text(
                   _t(
                     context,
-                    'إدارة الفرع الأساسي الحالي. تُحفظ الأسعار الفعلية للخدمة ويؤكدها الخادم عند الحجز.',
-                    'Manage the current default branch. Actual service prices are confirmed by the server at booking.',
+                    'إدارة الفرع المختار. تُحفظ الأسعار الفعلية للخدمة ويؤكدها الخادم عند الحجز.',
+                    'Manage the selected branch. Actual service prices are confirmed by the server at booking.',
                   ),
                 ),
                 const SizedBox(height: 16),
@@ -189,11 +269,13 @@ class _OfferManagementScreenState extends State<OfferManagementScreen> {
 
 class _PromotionEditor extends StatefulWidget {
   final SupabaseClient client;
+  final String branch;
   final List<Map<String, dynamic>> services;
   final Map<String, dynamic>? initialService, initialOffer;
   final bool promotion;
   const _PromotionEditor({
     required this.client,
+    required this.branch,
     required this.services,
     this.initialService,
     this.initialOffer,
@@ -358,9 +440,10 @@ class _PromotionEditorState extends State<_PromotionEditor> {
     });
     try {
       await widget.client.rpc(
-        'save_service_promotion',
+        'save_service_promotion_for_branch',
         params: {
           'p_request': request,
+          'p_branch': widget.branch,
           'p_service': serviceData,
           'p_offer': offerData,
         },

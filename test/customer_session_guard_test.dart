@@ -28,6 +28,24 @@ class _FakeGateway implements CustomerSessionGateway {
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
+  test(
+    'any staff profile takes precedence over its generated customer row',
+    () {
+      expect(customerAccountHasStaffProfile(null), isFalse);
+      expect(
+        customerAccountHasStaffProfile({
+          'is_active': false,
+          'role': 'employee',
+        }),
+        isTrue,
+      );
+      expect(
+        customerAccountHasStaffProfile({'is_active': true, 'role': 'manager'}),
+        isTrue,
+      );
+    },
+  );
+
   Future<void> pumpGuard(WidgetTester tester, _FakeGateway gateway) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -93,6 +111,41 @@ void main() {
     expect(find.text('private customer content'), findsNothing);
     await gateway.close();
   });
+
+  testWidgets(
+    'a temporary profile miss after authorization keeps the Auth session retryable',
+    (tester) async {
+      final gateway = _FakeGateway(
+        const CustomerSessionCheck(
+          CustomerSessionStatus.authorized,
+          userId: 'customer-1',
+        ),
+      );
+      await pumpGuard(tester, gateway);
+      expect(find.text('private customer content'), findsOneWidget);
+
+      gateway.update(
+        const CustomerSessionCheck(
+          CustomerSessionStatus.notCustomer,
+          userId: 'customer-1',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('Retry'), findsOneWidget);
+      expect(find.text('customer profile required'), findsNothing);
+      expect(find.text('sign in required'), findsNothing);
+
+      gateway.update(
+        const CustomerSessionCheck(
+          CustomerSessionStatus.authorized,
+          userId: 'customer-1',
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(find.text('private customer content'), findsOneWidget);
+      await gateway.close();
+    },
+  );
 
   testWidgets('network failure is retryable and is not treated as sign-out', (
     tester,

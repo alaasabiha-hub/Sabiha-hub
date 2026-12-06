@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'pdf_font_assets.dart';
+
 Future<Uint8List> buildInspectionPdf(
   Map<String, dynamic> inspection,
   Map<String, dynamic> visit,
@@ -11,8 +13,8 @@ Future<Uint8List> buildInspectionPdf(
   Uint8List logo,
 ) async {
   final document = pw.Document(title: 'Sabiha Hub - Vehicle inspection');
-  final arFont = pw.Font.ttf(arabicFont.buffer.asByteData()),
-      enFont = pw.Font.helvetica();
+  final arFont = pw.Font.ttf(arabicFont.buffer.asByteData());
+  final enFont = await loadSabihaLatinPdfFont();
   pw.Widget text(String value, {double size = 12}) => pw.Text(
     value,
     textDirection: RegExp(r'[\u0600-\u06ff]').hasMatch(value)
@@ -55,7 +57,11 @@ Future<Uint8List> buildInspectionPdf(
         text('${visit['branch_name_en']}'),
         text('${visit['vehicle_brand'] ?? ''} ${visit['vehicle_model'] ?? ''}'),
         text('Plate: ${visit['plate_number'] ?? '-'}'),
-        text('Booking: ${visit['booking_id']}'),
+        text(
+          visit['source_kind'] == 'walk_in'
+              ? 'Work order: ${visit['work_reference'] ?? visit['walk_in_order_id'] ?? '-'}'
+              : 'Booking: ${visit['booking_id'] ?? '-'}',
+        ),
         text('Created: ${inspection['recorded_at']}'),
         text('Approved: ${inspection['approved_at'] ?? '-'}'),
         text('Inspector: ${inspection['created_by']}'),

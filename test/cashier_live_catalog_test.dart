@@ -52,11 +52,17 @@ void main() {
         addTearDown(g.updates.close);
         addTearDown(g.changed.close);
         await fixture.mount(tester, g, lang, lang == 'ar' ? 390 : 1440);
+        // A cashier order begins from the first selected item. The former
+        // empty vehicle-draft entry point was removed so normal sales do not
+        // require a draft or customer before adding catalog items.
         await tester.tap(
           find.byKey(const ValueKey('pos_item_${fixture.service}')),
         );
         await tester.pumpAndSettle();
-        await fixture.chooseWorker(tester, lang);
+        await tester.tap(find.byKey(const ValueKey('pos_class_sedan')));
+        await tester.pumpAndSettle();
+        await tester.pump(const Duration(milliseconds: 800));
+        await tester.pumpAndSettle();
         final product = find.byKey(
           const ValueKey('pos_item_${fixture.product}'),
         );
@@ -69,10 +75,14 @@ void main() {
               ? 'حفظ المسودة وحساب السعر من الخادم'
               : 'Save draft and calculate on server',
         );
-        expect(g.saves, hasLength(1));
-        await tester.drag(find.byType(ListView).first, const Offset(0, -700));
-        await tester.pumpAndSettle();
-        expect(find.byType(CashierCheckoutPanel), findsOneWidget);
+        expect(g.saves, hasLength(2));
+        expect(
+          (g.saves.last['p_items'] as List).map((line) => line['item_id']),
+          containsAll([fixture.service, fixture.product]),
+        );
+        // Payment review is opened as a focused modal, not embedded below the
+        // ticket. A catalogue change must not leave a second payment panel.
+        expect(find.byType(CashierCheckoutPanel), findsNothing);
         g.updated = true;
         g.updates.add(null);
         await tester.pumpAndSettle();
@@ -95,12 +105,12 @@ void main() {
         await tester.pumpAndSettle();
         final add = find.byKey(const ValueKey('pos_item_${fixture.product}'));
         await tester.ensureVisible(add);
-        expect(tester.widget<OutlinedButton>(add).onPressed, isNull);
+        expect(tester.widget<InkWell>(add).onTap, isNull);
         g.offline = false;
         g.updates.add(null);
         await tester.pumpAndSettle();
-        expect(tester.widget<OutlinedButton>(add).onPressed, isNotNull);
-        expect(g.saves, hasLength(1));
+        expect(tester.widget<InkWell>(add).onTap, isNotNull);
+        expect(g.saves, hasLength(2));
         expect(find.byType(CashierCheckoutPanel), findsNothing);
         expect(tester.takeException(), isNull);
       },

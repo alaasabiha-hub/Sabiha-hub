@@ -68,4 +68,30 @@ void main() {
       contains('Wait one minute'),
     );
   });
+
+  test('ambiguous Auth database failures warn against duplicate signup retries', () {
+    final en = authEmailFailureMessage(
+      languageCode: 'en',
+      message: 'Database error saving new user',
+      statusCode: '500',
+      code: 'unexpected_failure',
+    );
+    expect(en, contains('Do not request another code yet'));
+    expect(en, contains('sign in or recover'));
+    final ar = authEmailFailureMessage(
+      languageCode: 'ar',
+      message: 'duplicate key customers_phone_key',
+      statusCode: '500',
+      code: 'unexpected_failure',
+    );
+    expect(ar, contains('تجنب إنشاء محاولة مكررة'));
+    final unknown = authEmailFailureMessage(
+      languageCode: 'en',
+      message: 'Request could not be confirmed',
+      statusCode: '500',
+      code: 'unexpected_failure',
+    );
+    expect(unknown, contains('Do not resend yet'));
+    expect(unknown, contains('check the account or message status'));
+  });
 }

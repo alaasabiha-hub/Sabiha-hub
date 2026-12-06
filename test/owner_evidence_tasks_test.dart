@@ -157,6 +157,34 @@ void main() {
     expect(find.text('Approved for manual review'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+  testWidgets(
+    'deferring a proposal records a reason and keeps its evidence immutable',
+    (tester) async {
+      final g = Gateway();
+      await mount(tester, g, 'en', 390);
+      final defer = find.widgetWithText(TextButton, 'Defer');
+      await tester.ensureVisible(defer);
+      await tester.tap(defer);
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextField), 'Wait for current period');
+      await tester.pump();
+      await tester.tap(find.widgetWithText(TextButton, 'Confirm'));
+      await tester.pumpAndSettle();
+
+      expect(g.commands.single['p_state'], 'deferred');
+      expect(g.commands.single['p_reason'], 'Wait for current period');
+      expect(g.commands.single['p_expected_version'], 1);
+      expect(
+        find.textContaining('create a new proposal with current evidence'),
+        findsOneWidget,
+      );
+      expect(
+        find.widgetWithText(OutlinedButton, 'Approve review'),
+        findsNothing,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
   testWidgets('open audit dialog hides private history after account change', (
     tester,
   ) async {

@@ -55,6 +55,27 @@ String bookingPaymentLabel(String? status, bool ar) {
       : (ar ? label.$1 : label.$2);
 }
 
+/// A slot list is usable only for the exact customer, branch, service and
+/// branch-local day that requested it. Discard delayed responses after any
+/// selection or account change.
+bool bookingSlotResponseMatches({
+  required String? requestedCustomerId,
+  required String? activeCustomerId,
+  required String? requestedBranchId,
+  required String? activeBranchId,
+  required String? requestedServiceId,
+  required String? activeServiceId,
+  required String requestedDate,
+  required String activeDate,
+}) =>
+    requestedCustomerId != null &&
+    requestedCustomerId == activeCustomerId &&
+    requestedBranchId != null &&
+    requestedBranchId == activeBranchId &&
+    requestedServiceId != null &&
+    requestedServiceId == activeServiceId &&
+    requestedDate == activeDate;
+
 bool isPastBooking(Map booking) =>
     const {'completed', 'cancelled', 'no_show'}.contains(booking['status']);
 List<Map<String, dynamic>> filterCustomerBookings(
@@ -111,11 +132,86 @@ class BookingRewardAmounts extends StatelessWidget {
 
 /// Saved, own-customer values only. A short reference is display/search text,
 /// never a database identifier or authorization token.
+class CustomerBookingServiceReturns extends StatelessWidget {
+  const CustomerBookingServiceReturns({
+    super.key,
+    required this.history,
+    required this.arabic,
+  });
+
+  final Map<String, dynamic> history;
+  final bool arabic;
+
+  @override
+  Widget build(BuildContext context) {
+    String t(String ar, String en) => arabic ? ar : en;
+    final entries =
+        (history['service_returns'] as List?)
+            ?.whereType<Map>()
+            .map((value) => Map<String, dynamic>.from(value))
+            .toList() ??
+        const <Map<String, dynamic>>[];
+    String money(Object? value) =>
+        '${value is num ? value.toStringAsFixed(2) : '0.00'} EGP';
+    String exactTax(Object? value) {
+      final amount = value is num ? value : num.tryParse('$value');
+      if (amount == null || !amount.isFinite || amount < 0) return '— EGP';
+      return '${amount == num.parse(amount.toStringAsFixed(2)) ? amount.toStringAsFixed(2) : amount.toStringAsFixed(5)} EGP';
+    }
+
+    return CustomerPanel(
+      key: const ValueKey('customer-booking-service-return-history'),
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Text(
+            t('إلغاءات واستردادات الخدمات', 'Service cancellations & returns'),
+            style: const TextStyle(
+              color: customerGold,
+              fontWeight: FontWeight.w800,
+            ),
+          ),
+          if (entries.isEmpty)
+            Text(
+              t(
+                'لا توجد تغييرات مالية مسجلة.',
+                'No service return is recorded.',
+              ),
+              style: const TextStyle(color: customerIce),
+            ),
+          for (final entry in entries) ...[
+            const Divider(color: Colors.white24),
+            Text(
+              '${entry[arabic ? 'service_name' : 'service_name_en'] ?? entry['service_name'] ?? ''} · ${entry['customer_status'] ?? (entry['cancelled'] == true ? t('ملغي', 'Cancelled') : t('مسترد', 'Returned'))}',
+              style: const TextStyle(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            Text(
+              '${t('المبلغ المسترد', 'Amount returned')}: ${money(entry['refund_amount'])} · ${t('الضريبة المسجلة بدقة', 'Recorded tax (exact)')}: ${exactTax(entry['tax_amount_exact'])}',
+              style: const TextStyle(color: customerIce),
+            ),
+            Text(
+              '${t('النقاط المستخدمة / المعادة', 'Points spent / restored')}: ${entry['points_spent'] ?? 0} / ${entry['points_restored'] ?? 0}',
+              style: const TextStyle(color: customerIce),
+            ),
+          ],
+        ],
+      ),
+    );
+  }
+}
+
 class CustomerBookingCard extends StatelessWidget {
   final Map<String, dynamic> booking;
   final bool arabic;
   final VoidCallback onInspection;
   final VoidCallback? onDetails;
+  final VoidCallback? onAcceptTaxQuote;
+  final VoidCallback? onRedeemPoints;
+  final ValueChanged<Map<String, dynamic>>? onAcceptServiceAddon;
   final Widget support;
   const CustomerBookingCard({
     super.key,
@@ -124,6 +220,9 @@ class CustomerBookingCard extends StatelessWidget {
     required this.onInspection,
     required this.support,
     this.onDetails,
+    this.onAcceptTaxQuote,
+    this.onRedeemPoints,
+    this.onAcceptServiceAddon,
   });
   String t(String a, String e) => arabic ? a : e;
   @override
@@ -154,6 +253,30 @@ class CustomerBookingCard extends StatelessWidget {
         : status == 'cancelled'
         ? const Color(0xffa43b45)
         : const Color(0xff135d9f);
+    final addons = booking['service_addons'] is List
+        ? (booking['service_addons'] as List)
+              .whereType<Map>()
+              .map((row) => Map<String, dynamic>.from(row))
+              .toList()
+        : <Map<String, dynamic>>[];
+    final terms = booking['tax_terms'] is Map
+        ? Map<String, dynamic>.from(booking['tax_terms'] as Map)
+        : const <String, dynamic>{};
+    final points = booking['points_options'] is Map
+        ? Map<String, dynamic>.from(booking['points_options'] as Map)
+        : const <String, dynamic>{};
+    final pointBuckets = points['buckets'] is List
+        ? (points['buckets'] as List).whereType<Map>().toList()
+        : const <Map>[];
+    final canRedeemPoints =
+        onRedeemPoints != null &&
+        booking['payment_status'] == 'unpaid' &&
+        terms['collection_allowed'] == true &&
+        terms['collected'] != true &&
+        (terms['discount'] as num? ?? 0) == 0 &&
+        points['enabled'] == true &&
+        points['state'] == 'ready' &&
+        pointBuckets.isNotEmpty;
     return CustomerPanel(
       padding: const EdgeInsets.all(14),
       child: Column(
@@ -274,6 +397,91 @@ class CustomerBookingCard extends StatelessWidget {
               height: 1.4,
             ),
           ),
+          if (booking['tax_terms'] is Map &&
+              (booking['tax_terms'] as Map)['customer_acceptance_available'] ==
+                  true &&
+              onAcceptTaxQuote != null) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: ValueKey('accept_booking_tax_${booking['id']}'),
+              onPressed: onAcceptTaxQuote,
+              icon: const Icon(Icons.receipt_long_outlined),
+              label: Text(
+                arabic
+                    ? 'مراجعة وقبول تحديث السعر والضريبة'
+                    : 'Review and accept updated price and tax',
+              ),
+            ),
+          ],
+          if (addons.isNotEmpty) ...[
+            const SizedBox(height: 12),
+            Text(
+              t(
+                'الخدمات الإضافية على الفاتورة الأصلية',
+                'Additional services on the original invoice',
+              ),
+              style: const TextStyle(
+                color: customerGold,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            for (final addon in addons) ...[
+              const SizedBox(height: 6),
+              CustomerPanel(
+                padding: const EdgeInsets.all(10),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: [
+                    Text(
+                      '${addon[arabic ? 'service_name' : 'service_name_en'] ?? addon['service_name'] ?? ''}',
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontWeight: FontWeight.w700,
+                      ),
+                    ),
+                    Text(
+                      '${bookingAppointmentLabel(context, {'booking_date': addon['booking_date'], 'booking_time': addon['booking_time']})} · ${addon['total'] ?? addon['service_price'] ?? '—'} EGP',
+                      style: const TextStyle(color: customerIce, fontSize: 12),
+                    ),
+                    if (addon['booking_created'] == true)
+                      Text(
+                        t(
+                          'حالة الخدمة: ${addon['status'] ?? 'مؤكد'}',
+                          'Service status: ${addon['status'] ?? 'confirmed'}',
+                        ),
+                        style: const TextStyle(
+                          color: customerIce,
+                          fontSize: 12,
+                        ),
+                      ),
+                    if (addon['booking_created'] != true &&
+                        addon['quote_hash'] is String &&
+                        onAcceptServiceAddon != null &&
+                        booking['payment_status'] == 'unpaid')
+                      OutlinedButton.icon(
+                        key: ValueKey(
+                          'accept_service_addon_${addon['request_id']}',
+                        ),
+                        onPressed: () => onAcceptServiceAddon!(addon),
+                        icon: const Icon(Icons.add_task_outlined),
+                        label: Text(
+                          t('مراجعة وقبول الخدمة', 'Review and accept service'),
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ],
+          if (canRedeemPoints) ...[
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+              key: ValueKey('redeem_booking_points_${booking['id']}'),
+              onPressed: onRedeemPoints,
+              icon: const Icon(Icons.loyalty_outlined),
+              label: Text(t('استخدام نقاط الولاء', 'Use loyalty points')),
+            ),
+          ],
           const SizedBox(height: 12),
           Align(
             alignment: arabic ? Alignment.centerRight : Alignment.centerLeft,

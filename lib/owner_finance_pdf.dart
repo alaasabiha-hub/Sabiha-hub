@@ -3,6 +3,8 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'pdf_font_assets.dart';
+
 /// Builds a read-only owner finance export from the server snapshot.
 /// Unknown costs and payout states remain explicitly unavailable.
 Future<Uint8List> buildOwnerFinancePdf({
@@ -20,7 +22,7 @@ Future<Uint8List> buildOwnerFinancePdf({
     author: 'Sabiha Hub',
   );
   final arFont = pw.Font.ttf(fontBytes.buffer.asByteData());
-  final enFont = pw.Font.helvetica();
+  final enFont = await loadSabihaLatinPdfFont();
   final sales = Map<String, dynamic>.from(report['sales'] as Map? ?? {});
   final collections = Map<String, dynamic>.from(
     report['collections'] as Map? ?? {},
@@ -31,6 +33,9 @@ Future<Uint8List> buildOwnerFinancePdf({
   final expenses = Map<String, dynamic>.from(report['expenses'] as Map? ?? {});
   final pnl = Map<String, dynamic>.from(report['pnl'] as Map? ?? {});
   final payroll = Map<String, dynamic>.from(report['payroll'] as Map? ?? {});
+  final inventoryPurchases = Map<String, dynamic>.from(
+    report['inventory_purchases'] as Map? ?? {},
+  );
   List<Map<String, dynamic>> rows(dynamic value) => (value as List? ?? [])
       .map((row) => Map<String, dynamic>.from(row as Map))
       .toList();
@@ -151,6 +156,24 @@ Future<Uint8List> buildOwnerFinancePdf({
     sales['billed_net_after_refunds'],
   );
   add('الخصومات', 'Discounts', sales['discounts']);
+  if (sales.containsKey('manual_discounts')) {
+    add('الخصم اليدوي', 'Manual discounts', sales['manual_discounts']);
+    add(
+      'خصم النقاط المستبدلة',
+      'Redeemed-points discount',
+      sales['loyalty_discount_payable'],
+    );
+    add(
+      'قيمة خصم الولاء قبل الضريبة',
+      'Gross loyalty discount',
+      sales['loyalty_discount_gross'],
+    );
+    add(
+      'النقاط المستبدلة',
+      'Points redeemed',
+      sales['loyalty_points_redeemed'],
+    );
+  }
   add('المرتجعات', 'Refunds', sales['refunds']);
   add(
     'الإيراد دون ضريبة القيمة المضافة',
@@ -178,7 +201,43 @@ Future<Uint8List> buildOwnerFinancePdf({
     'Recorded expenses for period',
     expenses['incurred_total'],
   );
+  add(
+    'قيمة المخزون المستلم (اقتناء مخزون، ليست مصروف تشغيل)',
+    'Received inventory value (asset acquisition, not operating expense)',
+    inventoryPurchases['received_inventory_value'],
+  );
+  add(
+    'قيمة أوامر الشراء المسودة غير المستلمة',
+    'Unreceived draft purchase-order value',
+    inventoryPurchases['draft_order_value'],
+  );
   add('الربح الصافي', 'Net profit', pnl['net_profit']);
+  add('حالة تقييم الربح', 'Profit assessment status', pnl['status']);
+  add(
+    'عمولات عمال التشغيل غير المحتسبة ضمن الرواتب',
+    'Operational worker commissions outside payroll',
+    pnl['operational_worker_commission_cost'],
+  );
+  add(
+    'الأجر الأساسي المستحق',
+    'Earned payroll base',
+    pnl['payroll_base_earned'],
+  );
+  add(
+    'العمولات ضمن مسير الرواتب',
+    'Commissions included in payroll snapshot',
+    pnl['payroll_commission_earned'],
+  );
+  add(
+    'أساس توزيع الرواتب على الفروع',
+    'Payroll branch-allocation basis',
+    pnl['payroll_allocation_basis'],
+  );
+  add(
+    'صافي تسويات الرواتب الموزعة',
+    'Allocated net payroll adjustments',
+    pnl['payroll_adjustments_net'],
+  );
 
   final commissions = rows(report['commissions']);
   final expenseRows = rows(expenseContext?['expenses']);
@@ -258,20 +317,48 @@ Future<Uint8List> buildOwnerFinancePdf({
           ),
         pw.SizedBox(height: 10),
         label(
-          'الرواتب المعتمدة - عناصر منفصلة',
-          'Approved payroll - separate components',
+          'تكلفة الرواتب الموزعة على الفرع',
+          'Branch-allocated payroll cost',
         ),
         for (final pair in [
-          ('الأجر الأساسي', 'Base pay', 'base_earned'),
+          ('الأجر الأساسي الموزع', 'Allocated base pay', 'base_earned'),
           (
-            'العمولة داخل المسير',
-            'Commission in snapshot',
+            'عمولات هذا الفرع داخل المسير',
+            'This branch commissions in payroll',
             'commission_earned',
           ),
-          ('المكافآت', 'Bonuses', 'bonuses'),
-          ('السلف', 'Advances', 'advances'),
-          ('الخصومات', 'Deductions', 'deductions'),
-          ('صافي المسير', 'Payroll net snapshot', 'net_snapshot'),
+          (
+            'صافي التعديلات الموزعة',
+            'Allocated net adjustments',
+            'net_adjustments',
+          ),
+          (
+            'تكلفة المسير الموزعة',
+            'Allocated payroll cost',
+            'branch_payroll_cost',
+          ),
+          ('أساسي غير موزع', 'Unallocated base', 'unallocated_base'),
+          (
+            'تعديلات غير موزعة',
+            'Unallocated adjustments',
+            'unallocated_adjustments',
+          ),
+          (
+            'عمولات غير موزعة',
+            'Unallocated commissions',
+            'unallocated_commission',
+          ),
+          (
+            'إجمالي تكلفة غير موزعة',
+            'Total unallocated cost',
+            'unallocated_payroll_cost',
+          ),
+          ('مصروف من هذا الفرع', 'Payout paid from this branch', 'paid_amount'),
+          (
+            'التزام الموظف المتبقي بكل الفروع وليس تكلفة الفرع',
+            'Employee-wide remaining liability; not branch cost',
+            'employee_wide_remaining_liability',
+          ),
         ])
           pw.Padding(
             padding: const pw.EdgeInsets.symmetric(vertical: 2),
@@ -283,6 +370,11 @@ Future<Uint8List> buildOwnerFinancePdf({
                 value(payroll[pair.$3]),
               ],
             ),
+          ),
+        if (payroll['allocation_basis'] != null)
+          label(
+            'أساس التوزيع: ${payroll['allocation_basis']}',
+            'Allocation basis: ${payroll['allocation_basis']}',
           ),
         pw.SizedBox(height: 10),
         label('تفاصيل المصروفات الجديدة', 'Managed expense details'),
@@ -309,15 +401,78 @@ Future<Uint8List> buildOwnerFinancePdf({
             ],
           ),
         pw.SizedBox(height: 12),
+        label(
+          'المشتريات المستلمة حسب المورد: اقتناء مخزون وليست إثباتًا للسداد',
+          'Received purchases by supplier: inventory acquisition, not payment evidence',
+        ),
+        if ((inventoryPurchases['by_supplier'] as List? ?? const []).isEmpty)
+          label('لا توجد استلامات للفترة', 'No received purchases for period')
+        else
+          detailTable(
+            [
+              ('المورد', 'Supplier'),
+              ('أوامر مستلمة', 'Received orders'),
+              ('قيمة المخزون جنيه', 'Inventory value EGP'),
+            ],
+            [
+              for (final row in rows(inventoryPurchases['by_supplier']))
+                [
+                  '${row['supplier_name'] ?? ''}',
+                  '${row['received_order_count'] ?? 0}',
+                  fmt(row['received_inventory_value']),
+                ],
+            ],
+          ),
+        pw.SizedBox(height: 12),
         label('قائمة الأرباح والخسائر', 'Profit & loss statement'),
         for (final pair in [
           ('إجمالي الربح', 'Gross profit', 'gross_profit'),
+          (
+            'تكلفة المنتجات ومواد الخدمات المعروفة',
+            'Known product and service-material COGS',
+            'inventory_cogs_known',
+          ),
+          (
+            'تكلفة مواد الخدمات المعروفة',
+            'Known service material cost',
+            'service_material_cogs_known',
+          ),
+          (
+            'مواد خدمات مجهولة التكلفة',
+            'Unknown-cost service material units',
+            'service_material_unknown_cost_units',
+          ),
+          (
+            'خدمات بلا وصفة مواد',
+            'Completed services without a recipe',
+            'service_material_unconfigured_units',
+          ),
+          (
+            'تغطية تكلفة المخزون %',
+            'Inventory cost coverage %',
+            'inventory_cost_coverage_percent',
+          ),
+          (
+            'وحدات مجهولة التكلفة',
+            'Unknown-cost units',
+            'inventory_cogs_unknown_units',
+          ),
           (
             'تكلفة المخزون والخدمات',
             'Inventory and service costs',
             'inventory_cogs',
           ),
           ('تكلفة الرواتب', 'Payroll cost', 'payroll_cost'),
+          (
+            'صافي تسويات الرواتب الموزعة',
+            'Allocated net payroll adjustments',
+            'payroll_adjustments_net',
+          ),
+          (
+            'تكلفة رواتب غير موزعة (مستبعدة من الفرع)',
+            'Unallocated payroll cost (excluded from branch total)',
+            'unallocated_payroll_cost',
+          ),
           ('المصروفات التشغيلية', 'Operating expenses', 'operating_expenses'),
         ])
           pw.Padding(
@@ -335,6 +490,13 @@ Future<Uint8List> buildOwnerFinancePdf({
           'لا يُعرض صافي ربح عند نقص تكاليف المخزون أو الخدمات أو توزيع المصروفات على الفترة. التحصيل النقدي منفصل عن الاستحقاق المحاسبي.',
           'Net profit is withheld when inventory/service costs or period allocations are incomplete. Cash collection is distinct from accrual accounting.',
         ),
+        if ((pnl['blockers'] as List? ?? const []).isNotEmpty) ...[
+          pw.SizedBox(height: 5),
+          label(
+            'أسباب عدم تأكيد الربح: ${(pnl['blockers'] as List).join('، ')}',
+            'Profit confirmation blockers: ${(pnl['blockers'] as List).join(', ')}',
+          ),
+        ],
         if (arabic)
           pw.Text(
             'هذا التقرير قراءة فقط من بيانات QA؛ لم تُنشأ أي معاملة مالية.',

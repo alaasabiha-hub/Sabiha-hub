@@ -169,6 +169,22 @@ class _InspectionHubScreenState extends State<InspectionHubScreen> {
                                     client: widget.client,
                                     role: widget.role!,
                                     visit: visit,
+                                    onInspection: () => Navigator.push(
+                                      context,
+                                      MaterialPageRoute<void>(
+                                        builder: (_) => InspectionVisitScreen(
+                                          client: widget.client,
+                                          booking: {
+                                            ...visit,
+                                            'source_kind': 'walk_in',
+                                            'order_id':
+                                                visit['order_id'] ??
+                                                visit['work_order_id'],
+                                          },
+                                          role: widget.role,
+                                        ),
+                                      ),
+                                    ),
                                   )
                                 : InspectionVisitScreen(
                                     client: widget.client,
@@ -241,6 +257,9 @@ class _InspectionVisitScreenState extends State<InspectionVisitScreen> {
   Map<String, dynamic>? visit;
   bool loading = true, busy = false;
   String? error;
+  bool get walkIn => widget.booking['source_kind'] == 'walk_in';
+  String? get subjectId =>
+      (walkIn ? widget.booking['order_id'] : widget.booking['id'])?.toString();
   @override
   void initState() {
     super.initState();
@@ -249,18 +268,21 @@ class _InspectionVisitScreenState extends State<InspectionVisitScreen> {
 
   Future<void> load() async {
     try {
-      final id = widget.booking['id'];
+      final exactId = subjectId;
+      if (exactId == null || exactId.isEmpty) {
+        throw const FormatException('Inspection subject is missing');
+      }
       inspections = List<Map<String, dynamic>>.from(
         await widget.client
             .from('vehicle_inspections')
             .select()
-            .eq('booking_id', id)
+            .eq(walkIn ? 'walk_in_order_id' : 'booking_id', exactId)
             .order('revision', ascending: false),
       );
       visit = Map<String, dynamic>.from(
         await widget.client.rpc(
-          'inspection_context',
-          params: {'p_booking': id},
+          walkIn ? 'walk_in_inspection_context' : 'inspection_context',
+          params: walkIn ? {'p_order': exactId} : {'p_booking': exactId},
         ),
       );
       final ids = inspections.map((i) => i['inspection_id'] as String).toList();
@@ -292,9 +314,11 @@ class _InspectionVisitScreenState extends State<InspectionVisitScreen> {
     setState(() => busy = true);
     try {
       final id = await widget.client.rpc(
-        'begin_vehicle_inspection',
+        walkIn
+            ? 'begin_walk_in_vehicle_inspection'
+            : 'begin_vehicle_inspection',
         params: {
-          'p_booking': widget.booking['id'],
+          (walkIn ? 'p_order' : 'p_booking'): subjectId,
           'p_phase': phase,
           'p_previous': previous,
           'p_reason': reason,
@@ -425,7 +449,7 @@ class _InspectionVisitScreenState extends State<InspectionVisitScreen> {
                 if (busy) const LinearProgressIndicator(),
                 if (visit != null)
                   Text(
-                    '${visit!['vehicle_brand'] ?? ''} ${visit!['vehicle_model'] ?? ''} · ${visit!['plate_number'] ?? ''}\n${widget.booking['booking_date']} · ${widget.booking['service_name']}',
+                    '${visit!['vehicle_brand'] ?? ''} ${visit!['vehicle_model'] ?? ''} · ${visit!['plate_number'] ?? ''}\n${walkIn ? (visit!['arrived_at'] ?? visit!['work_reference'] ?? '') : (widget.booking['booking_date'] ?? '')} · ${visit!['service_name'] ?? widget.booking['service_name'] ?? ''}',
                   ),
                 if (widget.role != null)
                   Wrap(
@@ -1028,7 +1052,15 @@ class VehicleDamagePainter extends CustomPainter {
 }
 
 class SignatureCaptureDialog extends StatefulWidget {
-  const SignatureCaptureDialog({super.key});
+  const SignatureCaptureDialog({
+    super.key,
+    this.title = 'توقيع العميل',
+    this.description = 'يوقّع العميل بنفسه بعد مراجعة الفحص. الصورة توثق التوقيع ولا تمثل شهادة توقيع رقمي مؤهل.',
+    this.clearLabel = 'مسح اللوحة',
+    this.cancelLabel = 'إلغاء',
+    this.saveLabel = 'حفظ التوقيع',
+  });
+  final String title, description, clearLabel, cancelLabel, saveLabel;
   @override
   State<SignatureCaptureDialog> createState() => _SignatureCaptureDialogState();
 }
@@ -1036,6 +1068,7 @@ class SignatureCaptureDialog extends StatefulWidget {
 class _SignatureCaptureDialogState extends State<SignatureCaptureDialog> {
   final List<List<Offset>> strokes = [];
   Size size = const Size(360, 180);
+  int? activePointer;
   Future<void> export() async {
     if (strokes.fold<int>(0, (n, s) => n + s.length) < 2) return;
     final recorder = ui.PictureRecorder();
@@ -1057,23 +1090,36 @@ class _SignatureCaptureDialogState extends State<SignatureCaptureDialog> {
 
   @override
   Widget build(BuildContext context) => AlertDialog(
-    title: const Text('توقيع العميل'),
+    title: Text(widget.title),
     content: SizedBox(
       width: 360,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
-          const Text(
-            'يوقّع العميل بنفسه بعد مراجعة الفحص. الصورة توثق التوقيع ولا تمثل شهادة توقيع رقمي مؤهل.',
-          ),
+          Text(widget.description),
           LayoutBuilder(
             builder: (c, constraints) {
               size = Size(constraints.maxWidth, 180);
-              return GestureDetector(
-                onPanStart: (d) =>
-                    setState(() => strokes.add([d.localPosition])),
-                onPanUpdate: (d) =>
-                    setState(() => strokes.last.add(d.localPosition)),
+              return Listener(
+                key: const ValueKey('signature_canvas'),
+                behavior: HitTestBehavior.opaque,
+                onPointerDown: (event) {
+                  if (activePointer != null) return;
+                  activePointer = event.pointer;
+                  setState(() => strokes.add([event.localPosition]));
+                },
+                onPointerMove: (event) {
+                  if (event.pointer != activePointer || strokes.isEmpty) {
+                    return;
+                  }
+                  setState(() => strokes.last.add(event.localPosition));
+                },
+                onPointerUp: (event) {
+                  if (event.pointer == activePointer) activePointer = null;
+                },
+                onPointerCancel: (event) {
+                  if (event.pointer == activePointer) activePointer = null;
+                },
                 child: CustomPaint(
                   size: size,
                   painter: SignaturePainter(strokes),
@@ -1087,13 +1133,13 @@ class _SignatureCaptureDialogState extends State<SignatureCaptureDialog> {
     actions: [
       TextButton(
         onPressed: () => setState(strokes.clear),
-        child: const Text('مسح اللوحة'),
+        child: Text(widget.clearLabel),
       ),
       TextButton(
         onPressed: () => Navigator.pop(context),
-        child: const Text('إلغاء'),
+        child: Text(widget.cancelLabel),
       ),
-      FilledButton(onPressed: export, child: const Text('حفظ التوقيع')),
+      FilledButton(onPressed: export, child: Text(widget.saveLabel)),
     ],
   );
 }

@@ -5,6 +5,16 @@ import 'package:archive/archive.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'pdf_font_assets.dart';
+
+String itemizedSalesBasisLabel(Object? value) => switch ('$value') {
+  'cashier_snapshot' => 'Immutable cashier snapshot',
+  'cashier_full_refund_line_value_unallocated' =>
+    'Full invoice refund; line value unallocated',
+  'legacy_order_line_gross_only' => 'Legacy line before invoice discount',
+  _ => 'Not recorded',
+};
+
 const salesReportMetrics = [
   (
     'billed_before_discount',
@@ -41,6 +51,20 @@ const salesReportMetrics = [
 ];
 List<(String, String, String)> reportMetrics(Map<String, dynamic> report) => [
   ...salesReportMetrics,
+  if (report.containsKey('manual_discounts')) ...[
+    ('manual_discounts', 'الخصم اليدوي', 'Manual discounts'),
+    (
+      'loyalty_discount_payable',
+      'خصم النقاط المستبدلة',
+      'Redeemed-points discount',
+    ),
+    (
+      'loyalty_discount_gross',
+      'قيمة خصم الولاء قبل الضريبة',
+      'Gross loyalty discount',
+    ),
+    ('loyalty_points_redeemed', 'النقاط المستبدلة', 'Points redeemed'),
+  ],
   if (report['contains_reviewed_cashier'] == true) ...[
     (
       'discount_tax_effect_recorded',
@@ -173,7 +197,7 @@ Future<Uint8List> buildSalesReportPdf(
     author: 'Sabiha Hub',
   );
   final arabic = pw.Font.ttf(fontBytes.buffer.asByteData());
-  final latin = pw.Font.helvetica();
+  final latin = await loadSabihaLatinPdfFont();
   pw.Widget ar(String text) => pw.Text(
     text,
     textDirection: pw.TextDirection.rtl,
@@ -239,8 +263,12 @@ Future<Uint8List> buildSalesReportPdf(
         en(
           'Payment activity is based on payment event time and may concern another invoice period.',
         ),
-        ar('عدد الزيارات المكتملة يعتمد على انتهاء خدمة موثق؛ لا يستنتج من وقت إصدار الفاتورة.'),
-        en('Completed visit counts require a recorded service completion; invoice issue time is not used as a substitute.'),
+        ar(
+          'عدد الزيارات المكتملة يعتمد على انتهاء خدمة موثق؛ لا يستنتج من وقت إصدار الفاتورة.',
+        ),
+        en(
+          'Completed visit counts require a recorded service completion; invoice issue time is not used as a substitute.',
+        ),
         en(
           'Recorded collections: ${reportValue((report['cash_activity'] as Map?)?['collections'])} EGP',
         ),
@@ -278,6 +306,61 @@ Future<Uint8List> buildSalesReportPdf(
             color: PdfColor.fromInt(0xff174b83),
           ),
         ),
+        if (report['itemized_sales_mix'] is Map) ...[
+          pw.SizedBox(height: 14),
+          ar('تفصيل المبيعات حسب البنود'),
+          en('Itemized product and service sales mix'),
+          en(
+            'Basis: immutable cashier quote lines. Legacy line totals remain before invoice-level discount allocation.',
+          ),
+          pw.TableHelper.fromTextArray(
+            headers: [
+              'Item',
+              'Basis',
+              'Type',
+              'Invoices',
+              'Qty sold',
+              'Returned',
+              'Credits',
+              'Discount EGP',
+              'Refund EGP',
+              'Net invoice EGP',
+            ],
+            data: [
+              for (final row
+                  in ((report['itemized_sales_mix'] as Map)['items'] as List? ??
+                      const []))
+                [
+                  reportValue(row['item_name']),
+                  itemizedSalesBasisLabel(row['source_basis']),
+                  reportValue(row['item_type']),
+                  reportValue(row['invoice_count']),
+                  reportValue(row['quantity_sold']),
+                  reportValue(row['quantity_refunded']),
+                  reportValue(row['quantity_credited']),
+                  reportValue(row['discounts']),
+                  reportValue(row['refunds']),
+                  reportValue(row['net_invoice_value']),
+                ],
+            ],
+            cellStyle: pw.TextStyle(
+              font: latin,
+              fontFallback: [arabic],
+              fontSize: 7,
+            ),
+            headerStyle: pw.TextStyle(
+              font: latin,
+              fontSize: 7,
+              color: PdfColors.white,
+            ),
+            headerDecoration: const pw.BoxDecoration(
+              color: PdfColor.fromInt(0xff174b83),
+            ),
+          ),
+          en(
+            'Unitemized invoices: ${reportValue((report['itemized_sales_mix'] as Map)['unitemized_invoice_count'])}; amount: ${reportValue((report['itemized_sales_mix'] as Map)['unitemized_net_invoice_value'])} EGP. Legacy invoice discounts are not allocated to lines.',
+          ),
+        ],
         if (report['period_comparison'] is Map) ...[
           pw.SizedBox(height: 14),
           ar('مقارنة الفترة السابقة'),
@@ -333,7 +416,15 @@ Future<Uint8List> buildSalesReportPdf(
           (
             'payment_events',
             'Payment events (collection time)',
-            ['invoice_id', 'method', 'event_type', 'amount', 'created_at'],
+            [
+              'invoice_id',
+              'method',
+              'event_type',
+              'amount',
+              'cash_tendered',
+              'change_given',
+              'created_at',
+            ],
           ),
           (
             'shifts',
@@ -344,6 +435,10 @@ Future<Uint8List> buildSalesReportPdf(
               'expected_cash',
               'actual_cash',
               'difference',
+              'cash_tendered_total',
+              'cash_collected_tender_total',
+              'change_given_total',
+              'cash_tender_missing_records',
             ],
           ),
           (
@@ -470,6 +565,58 @@ Uint8List buildSalesReportWorkbook(
     ],
   ];
   final sheetNames = ['Summary', 'Hourly sales'];
+  final itemizedMix = report['itemized_sales_mix'];
+  if (itemizedMix is Map) {
+    sheets.add(<List<Object?>>[
+      [
+        'Item',
+        'Detail basis',
+        'Type',
+        'Invoices',
+        'Qty sold',
+        'Returned qty',
+        'Credited qty',
+        'Net qty',
+        'Billed before discount',
+        'Discounts',
+        'Refunds',
+        'Unpaid credits',
+        'Net invoice value',
+      ],
+      for (final row in itemizedMix['items'] as List? ?? const [])
+        [
+          row['item_name'] ?? 'Not recorded',
+          itemizedSalesBasisLabel(row['source_basis']),
+          row['item_type'] ?? 'Not recorded',
+          row['invoice_count'] ?? 'Not recorded',
+          row['quantity_sold'] ?? 'Not recorded',
+          row['quantity_refunded'] ?? 'Not recorded',
+          row['quantity_credited'] ?? 'Not recorded',
+          row['quantity_net'] ?? 'Not recorded',
+          row['billed_before_discount'] ?? 'Not recorded / incomplete',
+          row['discounts'] ?? 'Not recorded / incomplete',
+          row['refunds'] ?? 'Not recorded / incomplete',
+          row['unpaid_credits'] ?? 'Not recorded / incomplete',
+          row['net_invoice_value'] ?? 'Not allocated',
+        ],
+    ]);
+    sheetNames.add('Itemized sales mix');
+    summaries.add([
+      'Itemized mix basis',
+      itemizedMix['basis'] ?? 'Not recorded',
+      'أساس تفصيل البنود',
+    ]);
+    summaries.add([
+      'Unitemized invoice count',
+      itemizedMix['unitemized_invoice_count'] ?? 'Not recorded',
+      'عدد الفواتير غير المفصلة',
+    ]);
+    summaries.add([
+      'Unitemized invoice value',
+      itemizedMix['unitemized_net_invoice_value'] ?? 'Not recorded',
+      'قيمة الفواتير غير المفصلة',
+    ]);
+  }
   if (report['period_comparison'] is Map) {
     final comparison = report['period_comparison'] as Map;
     summaries.add([
@@ -535,12 +682,30 @@ Uint8List buildSalesReportWorkbook(
     (
       'payment_events',
       'Payment events',
-      ['invoice_id', 'method', 'event_type', 'amount', 'created_at'],
+      [
+        'invoice_id',
+        'method',
+        'event_type',
+        'amount',
+        'cash_tendered',
+        'change_given',
+        'created_at',
+      ],
     ),
     (
       'shifts',
       'Cashier settlements',
-      ['shift_id', 'status', 'expected_cash', 'actual_cash', 'difference'],
+      [
+        'shift_id',
+        'status',
+        'expected_cash',
+        'actual_cash',
+        'difference',
+        'cash_tendered_total',
+        'cash_collected_tender_total',
+        'change_given_total',
+        'cash_tender_missing_records',
+      ],
     ),
     (
       'bookings',

@@ -11,6 +11,10 @@ class OwnerGateway implements OwnerPointsGateway {
   int version = 1;
   final events = StreamController<void>.broadcast(sync: true);
   final saves = <Map<String, dynamic>>[];
+  final runtimeSaves = <Map<String, dynamic>>[];
+  bool earningEnabled = false, redemptionEnabled = false;
+  List<String> activationBlockers = const [];
+  List<String> runtimeBlockers = const [];
   Completer<Map<String, dynamic>>? wait;
   @override
   bool get current => live;
@@ -34,6 +38,9 @@ class OwnerGateway implements OwnerPointsGateway {
     'earning_rates': [
       {'item_id': 'service', 'points_per_completed_unit': 10},
     ],
+    'earning_mode': 'per_completed_unit',
+    'earning_percentage': 0,
+    'maximum_earned_points_per_unit': 1000000,
     'cancellation': 'restore_points',
     'refunded_contribution': 'offset_future_points',
   };
@@ -70,9 +77,34 @@ class OwnerGateway implements OwnerPointsGateway {
             'name_en': 'QA product',
           },
         ],
-        'earning_enabled': false,
-        'redemption_enabled': false,
+        'earning_enabled': earningEnabled,
+        'redemption_enabled': redemptionEnabled,
+        'activation_blockers': activationBlockers,
+        'redemption_activation_blockers': activationBlockers,
         'legacy_balance_conversion_supported': false,
+      };
+    }
+    if (name == 'set_owner_mixed_points_runtime') {
+      runtimeSaves.add(
+        Map<String, dynamic>.from(jsonDecode(jsonEncode(params))),
+      );
+      if (runtimeBlockers.isNotEmpty) {
+        return {
+          'applied': false,
+          'branch_id': params['p_branch'],
+          'earning_enabled': earningEnabled,
+          'redemption_enabled': redemptionEnabled,
+          'blockers': runtimeBlockers,
+        };
+      }
+      earningEnabled = params['p_earning_enabled'] as bool;
+      redemptionEnabled = params['p_redemption_enabled'] as bool;
+      return {
+        'applied': true,
+        'branch_id': params['p_branch'],
+        'earning_enabled': earningEnabled,
+        'redemption_enabled': redemptionEnabled,
+        'blockers': const <String>[],
       };
     }
     saves.add(Map<String, dynamic>.from(jsonDecode(jsonEncode(params))));
@@ -86,8 +118,8 @@ class OwnerGateway implements OwnerPointsGateway {
     return {
       'version': version,
       'future_rules_saved': true,
-      'earning_enabled': false,
-      'redemption_enabled': false,
+      'earning_enabled': earningEnabled,
+      'redemption_enabled': redemptionEnabled,
       'legacy_balances_imported': false,
     };
   }
@@ -183,6 +215,127 @@ void main() {
       expect(g.saves.first, g.saves.last);
       expect(g.saves.first['p_rules']['unit'], 'reward_points_v1');
       expect(g.saves.first.containsKey('enabled'), false);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await g.events.close();
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+  testWidgets('Branch runtime switches save independently from future terms', (
+    tester,
+  ) async {
+    final g = OwnerGateway();
+    await mount(tester, g, 'en', 390);
+    final earning = find.byKey(const ValueKey('points_earning_enabled'));
+    await near(tester, earning);
+    expect(tester.widget<SwitchListTile>(earning).value, false);
+    await tester.tap(earning);
+    await tester.pumpAndSettle();
+    final reason = find.byKey(const ValueKey('points_runtime_reason'));
+    await near(tester, reason);
+    await tester.enterText(reason, 'Enable QA branch earning after review');
+    final save = find.byKey(const ValueKey('points_save_runtime'));
+    await near(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(g.runtimeSaves, hasLength(1));
+    expect(g.runtimeSaves.single['p_branch'], 'qa-branch');
+    expect(g.runtimeSaves.single['p_earning_enabled'], true);
+    expect(g.runtimeSaves.single['p_redemption_enabled'], false);
+    expect(
+      g.saves,
+      isEmpty,
+      reason: 'runtime toggle must not rewrite policy terms',
+    );
+    expect(tester.widget<SwitchListTile>(earning).value, true);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await g.events.close();
+    await tester.binding.setSurfaceSize(null);
+  });
+  testWidgets(
+    'Blocked branch activation restores switches to persisted server state',
+    (tester) async {
+      final g = OwnerGateway()
+        ..runtimeBlockers = const ['tax_registration_unreviewed'];
+      await mount(tester, g, 'en', 390);
+      final earning = find.byKey(const ValueKey('points_earning_enabled'));
+      await near(tester, earning);
+      await tester.tap(earning);
+      await tester.pumpAndSettle();
+      final reason = find.byKey(const ValueKey('points_runtime_reason'));
+      await near(tester, reason);
+      await tester.enterText(reason, 'QA blocked activation must stay off');
+      final save = find.byKey(const ValueKey('points_save_runtime'));
+      await near(tester, save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(earning).value, isFalse);
+      expect(tester.widget<SwitchListTile>(earning).onChanged, isNull);
+      expect(
+        find.byKey(const ValueKey('points_runtime_error')),
+        findsOneWidget,
+      );
+      expect(g.runtimeSaves, hasLength(1));
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox());
+      await tester.pumpAndSettle();
+      await g.events.close();
+      await tester.binding.setSurfaceSize(null);
+    },
+  );
+  testWidgets('Percentage earning policy saves exact branch terms', (
+    tester,
+  ) async {
+    final g = OwnerGateway();
+    await mount(tester, g, 'en', 390);
+    final mode = find.byKey(const ValueKey('points_earning_mode'));
+    await near(tester, mode);
+    await tester.tap(mode);
+    await tester.pumpAndSettle();
+    final percentage = find.text('Percentage of paid service value').last;
+    await tester.tap(percentage);
+    await tester.pumpAndSettle();
+    final rate = find.byKey(const ValueKey('points_earning_percentage'));
+    await near(tester, rate);
+    await tester.enterText(rate, '4.5');
+    final reason = find.byKey(const ValueKey('points_reason'));
+    await near(tester, reason);
+    await tester.enterText(reason, 'Set branch earning rate after review');
+    final save = find.widgetWithText(FilledButton, 'Save future terms');
+    await near(tester, save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(g.saves, hasLength(1));
+    expect(g.saves.single['p_branch'], 'qa-branch');
+    expect(
+      g.saves.single['p_rules']['earning_mode'],
+      'percentage_of_paid_service',
+    );
+    expect(g.saves.single['p_rules']['earning_percentage'], 4.5);
+    expect(g.saves.single['p_rules']['earning_rates'], isEmpty);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pumpAndSettle();
+    await g.events.close();
+    await tester.binding.setSurfaceSize(null);
+  });
+  testWidgets(
+    'Unreviewed branch classifications keep runtime switches closed',
+    (tester) async {
+      final g = OwnerGateway()
+        ..activationBlockers = const ['eligible_tax_classifications_pending'];
+      await mount(tester, g, 'ar', 390);
+      final earning = find.byKey(const ValueKey('points_earning_enabled'));
+      await near(tester, earning);
+      expect(tester.widget<SwitchListTile>(earning).onChanged, isNull);
+      expect(
+        find.textContaining('مراجعة التصنيف الضريبي لكل صنف مؤهل'),
+        findsOneWidget,
+      );
+      expect(g.runtimeSaves, isEmpty);
+      expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox());
       await tester.pumpAndSettle();
       await g.events.close();

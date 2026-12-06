@@ -1,8 +1,10 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart' show kIsWeb;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:http/http.dart' as http;
 import 'package:pdf/pdf.dart' show PdfColor;
 import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
@@ -10,6 +12,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'invoice_printing.dart';
+import 'pdf_font_assets.dart';
+import 'lan_printer_bridge.dart';
 
 String _t(BuildContext c, String ar, String en) =>
     Localizations.localeOf(c).languageCode == 'en' ? en : ar;
@@ -43,30 +47,235 @@ String printerConnectionLabel(BuildContext c, PrinterConnection connection) =>
     };
 
 class PrinterDevicePreference {
-  const PrinterDevicePreference(this.profileId, this.direct);
-  final String profileId;
+  const PrinterDevicePreference(
+    this.profileId,
+    this.direct, {
+    this.bridgeEndpoint,
+    this.bridgeToken,
+    this.deviceIdentifier,
+    this.paper,
+    this.autoPrint = false,
+  });
+  final String? profileId;
   final bool direct;
+  final String? bridgeEndpoint, bridgeToken;
+  final String? deviceIdentifier, paper;
+  final bool autoPrint;
+  LanPrinterBridgeConfig? get bridgeConfig {
+    final endpoint = bridgeEndpoint?.trim() ?? '';
+    final token = bridgeToken?.trim() ?? '';
+    if (endpoint.isEmpty || token.isEmpty) return null;
+    try {
+      final config = LanPrinterBridgeConfig(
+        endpoint: Uri.parse(endpoint),
+        bridgeToken: token,
+      );
+      return isLoopbackPrintBridge(config.endpoint) ? config : null;
+    } catch (_) {
+      return null;
+    }
+  }
 }
 
 class PrinterDeviceStore {
-  String key(String actor, String branch) => 'invoice_printer_${actor}_$branch';
+  // Shared local storage is per app/device and branch, not per employee. This
+  // keeps the selected printer after logout and PIN/account changes.
+  String key(String actor, String branch) => 'invoice_printer_device_$branch';
+  String _legacyKey(String actor, String branch) =>
+      'invoice_printer_${actor}_$branch';
+  String _autoKey(String branch) => 'invoice_device_auto_print_$branch';
+
   Future<PrinterDevicePreference?> read(String actor, String branch) async {
     final prefs = await SharedPreferences.getInstance();
-    final raw = prefs.getString(key(actor, branch));
-    if (raw == null || raw.length > 240) return null;
+    final storageKey = key(actor, branch);
+    var raw = prefs.getString(storageKey);
+    var legacyStorageKey = false;
+    if (raw == null) {
+      raw = prefs.getString(_legacyKey(actor, branch));
+      legacyStorageKey = raw != null;
+    }
+    PrinterDevicePreference? local;
     try {
-      final value = jsonDecode(raw);
-      if (value is! Map ||
-          value.length != 3 ||
-          value['version'] != 1 ||
-          value['profile_id'] is! String ||
-          value['direct'] is! bool ||
-          !RegExp(
+      final value = raw == null || raw.length > 1200 ? null : jsonDecode(raw);
+      final profileId = value is Map ? value['profile_id'] : null;
+      final direct = value is Map ? value['direct'] : null;
+      final version = value is Map ? value['version'] : null;
+      if (value is Map &&
+          ((version == 1 && value.length == 3) ||
+              (version == 2 && value.length == 6)) &&
+          profileId is String &&
+          direct is bool &&
+          RegExp(
             r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
-          ).hasMatch(value['profile_id'])) {
+          ).hasMatch(profileId)) {
+        final deviceIdentifier = value['device_identifier'];
+        final paper = value['paper'];
+        local = PrinterDevicePreference(
+          profileId,
+          direct,
+          deviceIdentifier: deviceIdentifier is String
+              ? deviceIdentifier
+              : null,
+          paper: paper is String && const ['58', '80', 'A4'].contains(paper)
+              ? paper
+              : null,
+          autoPrint: value['auto_print'] == true,
+        );
+      }
+    } catch (_) {}
+
+    final bridgeRaw =
+        prefs.getString('${storageKey}_bridge') ??
+        (legacyStorageKey
+            ? prefs.getString('${_legacyKey(actor, branch)}_bridge')
+            : null);
+    String? endpoint, token;
+    if (bridgeRaw != null && bridgeRaw.length <= 1400) {
+      try {
+        final bridge = jsonDecode(bridgeRaw);
+        if (bridge is Map &&
+            bridge.length == 2 &&
+            bridge['endpoint'] is String &&
+            bridge['token'] is String) {
+          endpoint = (bridge['endpoint'] as String).trim();
+          token = (bridge['token'] as String).trim();
+        }
+      } catch (_) {}
+    }
+    if (kIsWeb) {
+      final remote = await _readLocalBridge(branch, prefs);
+      if (remote != null) {
+        // The local bridge is the cross-port device store. Its token is
+        // released only to exact configured loopback QA origins by CORS.
+        if (remote.profileId != null) {
+          local = remote;
+        } else if (local == null) {
+          local = remote;
+        } else if (local.profileId != null &&
+            local.deviceIdentifier != null &&
+            local.paper != null &&
+            remote.bridgeConfig != null) {
+          // Migrate an existing browser-origin preference into the local
+          // machine store once. That keeps a printer saved on 8769 available
+          // on 8768 without asking the cashier to pair it again.
+          final migrated = PrinterDevicePreference(
+            local.profileId,
+            local.direct,
+            bridgeEndpoint: remote.bridgeEndpoint,
+            bridgeToken: remote.bridgeToken,
+            deviceIdentifier: local.deviceIdentifier,
+            paper: local.paper,
+            autoPrint: prefs.getBool(_autoKey(branch)) ?? local.autoPrint,
+          );
+          try {
+            await _writeBridgeDeviceSettings(branch, migrated);
+            local = migrated;
+          } catch (_) {
+            // Local preferences remain usable on this origin; no printer job
+            // is started during preference migration.
+          }
+        }
+        endpoint = remote.bridgeEndpoint ?? endpoint;
+        token = remote.bridgeToken ?? token;
+      }
+    }
+    if (legacyStorageKey && local?.profileId != null) {
+      await prefs.setString(storageKey, _encodePreference(local!));
+      final legacyBridge = prefs.getString(
+        '${_legacyKey(actor, branch)}_bridge',
+      );
+      if (legacyBridge != null &&
+          prefs.getString('${storageKey}_bridge') == null) {
+        await prefs.setString('${storageKey}_bridge', legacyBridge);
+      }
+    }
+    if (local == null && endpoint == null && token == null) return null;
+    final autoValue =
+        prefs.getBool(_autoKey(branch)) ??
+        (local?.autoPrint == true ||
+            (local?.profileId != null &&
+                prefs.getBool('invoice_device_auto_print') == true));
+    final result = PrinterDevicePreference(
+      local?.profileId,
+      local?.direct ?? false,
+      bridgeEndpoint: endpoint ?? local?.bridgeEndpoint,
+      bridgeToken: token ?? local?.bridgeToken,
+      deviceIdentifier: local?.deviceIdentifier,
+      paper: local?.paper,
+      autoPrint: autoValue,
+    );
+    return result.bridgeConfig == null && !kIsWeb
+        ? PrinterDevicePreference(
+            result.profileId,
+            result.direct,
+            deviceIdentifier: result.deviceIdentifier,
+            paper: result.paper,
+            autoPrint: result.autoPrint,
+          )
+        : result;
+  }
+
+  String _encodePreference(PrinterDevicePreference value) => jsonEncode({
+    'version': 2,
+    'profile_id': value.profileId,
+    'device_identifier': value.deviceIdentifier,
+    'paper': value.paper,
+    'direct': value.direct,
+    'auto_print': value.autoPrint,
+  });
+
+  Future<PrinterDevicePreference?> _readLocalBridge(
+    String branch,
+    SharedPreferences prefs,
+  ) async {
+    try {
+      final uri = Uri.http('127.0.0.1:49321', '/v1/device-settings', {
+        'branch_id': branch,
+      });
+      final response = await http.get(uri).timeout(const Duration(seconds: 2));
+      if (response.statusCode != 200) return null;
+      final value = jsonDecode(response.body);
+      if (value is! Map<String, dynamic> ||
+          value['version'] != 1 ||
+          value['branch_id'] != branch ||
+          value['bridge_token'] is! String ||
+          value['endpoint'] != 'http://127.0.0.1:49321') {
         return null;
       }
-      return PrinterDevicePreference(value['profile_id'], value['direct']);
+      final profileId = value['profile_id'];
+      final deviceIdentifier = value['device_identifier'];
+      final paper = value['paper'];
+      final direct = value['direct'];
+      final autoPrint = value['auto_print'];
+      if (profileId != null &&
+          (profileId is! String ||
+              !RegExp(
+                r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$',
+              ).hasMatch(profileId))) {
+        return null;
+      }
+      if (deviceIdentifier is! String ||
+          direct is! bool ||
+          autoPrint is! bool ||
+          (paper != null && !const ['58', '80', 'A4'].contains(paper))) {
+        return null;
+      }
+      final token = (value['bridge_token'] as String).trim();
+      if (token.length < 24 || token.length > 512) return null;
+      final endpoint = value['endpoint'] as String;
+      await prefs.setString(
+        '${key('', branch)}_bridge',
+        jsonEncode({'endpoint': endpoint, 'token': token}),
+      );
+      return PrinterDevicePreference(
+        profileId as String?,
+        direct,
+        bridgeEndpoint: endpoint,
+        bridgeToken: token,
+        deviceIdentifier: deviceIdentifier,
+        paper: paper as String?,
+        autoPrint: autoPrint,
+      );
     } catch (_) {
       return null;
     }
@@ -78,18 +287,145 @@ class PrinterDeviceStore {
     bool direct,
   ) async {
     final prefs = await SharedPreferences.getInstance();
-    // One atomic preference value; a partial save cannot inherit direct mode from another printer.
+    final old = await read(actor, target.branchId);
+    final autoPrint =
+        prefs.getBool(_autoKey(target.branchId)) ??
+        (old?.profileId == target.profileId && old?.autoPrint == true);
+    final value = PrinterDevicePreference(
+      target.profileId,
+      direct,
+      deviceIdentifier: target.deviceIdentifier,
+      paper: target.paper,
+      autoPrint: autoPrint,
+    );
     if (!await prefs.setString(
       key(actor, target.branchId),
-      jsonEncode({
-        'version': 1,
-        'profile_id': target.profileId,
-        'direct': direct,
-      }),
+      _encodePreference(value),
     )) {
       throw StateError('Printer preference not saved');
     }
   }
+
+  Future<void> saveBridge(
+    String actor,
+    String branch,
+    String endpoint,
+    String token,
+  ) async {
+    final prefs = await SharedPreferences.getInstance();
+    final keyName = '${key(actor, branch)}_bridge';
+    if (endpoint.trim().isEmpty && token.trim().isEmpty) {
+      await prefs.remove(keyName);
+      return;
+    }
+    final config = LanPrinterBridgeConfig(
+      endpoint: Uri.parse(endpoint.trim()),
+      bridgeToken: token.trim(),
+    );
+    if (!isLoopbackPrintBridge(config.endpoint)) {
+      throw const FormatException('Local bridge must use loopback');
+    }
+    if (!await prefs.setString(
+      keyName,
+      jsonEncode({
+        'endpoint': config.endpoint.toString(),
+        'token': token.trim(),
+      }),
+    )) {
+      throw StateError('Local print bridge configuration not saved');
+    }
+  }
+
+  Future<void> saveDeviceSettingsToBridge(
+    String actor,
+    String branch, {
+    PrinterDevicePreference? preference,
+  }) async {
+    if (!kIsWeb) return;
+    final selected = preference ?? await read(actor, branch);
+    await _writeBridgeDeviceSettings(branch, selected);
+  }
+
+  Future<void> _writeBridgeDeviceSettings(
+    String branch,
+    PrinterDevicePreference? selected,
+  ) async {
+    final config = selected?.bridgeConfig;
+    final profileId = selected?.profileId;
+    final deviceIdentifier = selected?.deviceIdentifier;
+    final paper = selected?.paper;
+    if (config == null ||
+        profileId == null ||
+        deviceIdentifier == null ||
+        paper == null) {
+      throw StateError('Direct printer pairing is incomplete');
+    }
+    final response = await http
+        .post(
+          config.endpoint.replace(path: '/v1/device-settings'),
+          headers: {
+            'authorization': 'Bearer ${config.bridgeToken}',
+            'content-type': 'application/json',
+            'accept': 'application/json',
+          },
+          body: jsonEncode({
+            'branch_id': branch,
+            'profile_id': profileId,
+            'device_identifier': deviceIdentifier,
+            'paper': paper,
+            'direct': selected!.direct,
+            'auto_print': selected.autoPrint,
+          }),
+        )
+        .timeout(const Duration(seconds: 3));
+    if (response.statusCode != 200) {
+      throw StateError('Device preferences could not sync to QA bridge');
+    }
+  }
+
+  Future<void> setAutoPrint(String actor, String branch, bool enabled) async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!await prefs.setBool(_autoKey(branch), enabled)) {
+      throw StateError('Auto print preference not saved');
+    }
+    final current = await read(actor, branch);
+    if (current?.profileId != null) {
+      final updated = PrinterDevicePreference(
+        current!.profileId,
+        current.direct,
+        bridgeEndpoint: current.bridgeEndpoint,
+        bridgeToken: current.bridgeToken,
+        deviceIdentifier: current.deviceIdentifier,
+        paper: current.paper,
+        autoPrint: enabled,
+      );
+      await prefs.setString(key(actor, branch), _encodePreference(updated));
+      await saveDeviceSettingsToBridge(actor, branch, preference: updated);
+    }
+  }
+}
+
+InvoicePrintTarget invoiceTargetForDevice(
+  InvoicePrintTarget target,
+  PrinterDevicePreference? preference,
+) => kIsWeb && preference?.direct == true && preference?.bridgeConfig != null
+    ? target.withAdapter('lan_bridge')
+    : target;
+
+InvoicePrintingService invoicePrintingServiceForDevice(
+  PrinterDevicePreference? preference, {
+  SystemPrintDriver? driver,
+}) {
+  final adapters = <InvoicePrinterAdapter>[
+    SystemInvoicePrinterAdapter(driver: driver),
+  ];
+  final bridge = preference?.bridgeConfig;
+  if (bridge != null) {
+    adapters.add(
+      LanPrinterBridgeAdapter(config: bridge, allowSystemPrinter: true),
+    );
+  }
+  return InvoicePrintingService(adapters: adapters);
 }
 
 Future<InvoicePrintTarget?> chooseInvoicePrinter(
@@ -175,16 +511,14 @@ Future<Uint8List> buildPrinterDiagnosticPage(
 }) async {
   final load = loadAsset ?? rootBundle.load;
   final font = await load('assets/NotoNaskhArabic-Regular.ttf');
+  final latin = await loadSabihaLatinPdfFont(loadAsset: load);
   final logo = await load('assets/sabiha_brand_approved.png');
   final doc = pw.Document();
   final arabic = pw.Font.ttf(font);
   doc.addPage(
     pw.Page(
       pageFormat: target.format,
-      theme: pw.ThemeData.withFont(
-        base: arabic,
-        fontFallback: [pw.Font.helvetica()],
-      ),
+      theme: pw.ThemeData.withFont(base: arabic, fontFallback: [latin]),
       build: (_) => pw.Column(
         crossAxisAlignment: pw.CrossAxisAlignment.center,
         children: [
@@ -196,7 +530,11 @@ Future<Uint8List> buildPrinterDiagnosticPage(
           ),
           pw.Text(
             'Sabiha Hub',
-            style: pw.TextStyle(font: pw.Font.helveticaBold(), fontSize: 15),
+            style: pw.TextStyle(
+              font: latin,
+              fontSize: 15,
+              fontWeight: pw.FontWeight.bold,
+            ),
           ),
           pw.Directionality(
             textDirection: pw.TextDirection.rtl,
@@ -207,12 +545,12 @@ Future<Uint8List> buildPrinterDiagnosticPage(
           ),
           pw.Text(
             'PRINTER TEST - NOT AN INVOICE',
-            style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 8),
+            style: pw.TextStyle(font: latin, fontSize: 8),
           ),
           pw.SizedBox(height: 8),
           pw.Text(
             'A4 / 58 / 80 mm · ${target.paper}',
-            style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 9),
+            style: pw.TextStyle(font: latin, fontSize: 9),
           ),
           pw.Directionality(
             textDirection: pw.TextDirection.rtl,
@@ -223,12 +561,13 @@ Future<Uint8List> buildPrinterDiagnosticPage(
           ),
           pw.Text(
             'English and digits: 0123456789',
-            style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 9),
+            style: pw.TextStyle(font: latin, fontSize: 9),
           ),
           pw.SizedBox(height: 8),
-          pw.BarcodeWidget(
-            barcode: pw.Barcode.qrCode(),
-            data: 'sabiha-hub:printer-test:v1:paper=${target.paper}',
+          pw.SvgImage(
+            svg: buildSabihaQrSvg(
+              'sabiha-hub:printer-test:v1:paper=${target.paper}',
+            ),
             width: 64,
             height: 64,
           ),
@@ -241,7 +580,7 @@ Future<Uint8List> buildPrinterDiagnosticPage(
           ),
           pw.Text(
             'Internal test QR only',
-            style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 8),
+            style: pw.TextStyle(font: latin, fontSize: 8),
           ),
           pw.SizedBox(height: 8),
           pw.Container(
@@ -251,7 +590,7 @@ Future<Uint8List> buildPrinterDiagnosticPage(
           ),
           pw.Text(
             '40 mm - verify physical scale and cutter manually',
-            style: pw.TextStyle(font: pw.Font.helvetica(), fontSize: 7),
+            style: pw.TextStyle(font: latin, fontSize: 7),
           ),
         ],
       ),
@@ -333,12 +672,16 @@ class _DevicePrinterSettingsScreenState
   InvoicePrintTarget? selected;
   PrintingInfo? capabilities;
   String? branch, paper, transport, error, message;
-  bool direct = false, busy = true;
+  bool direct = false, autoPrint = false, busy = true;
+  late final TextEditingController bridgeEndpointController;
+  late final TextEditingController bridgeTokenController;
   int epoch = 0;
   StreamSubscription<AuthState>? auth;
   @override
   void initState() {
     super.initState();
+    bridgeEndpointController = TextEditingController();
+    bridgeTokenController = TextEditingController();
     watch();
     unawaited(load());
   }
@@ -375,6 +718,8 @@ class _DevicePrinterSettingsScreenState
   void dispose() {
     epoch++;
     auth?.cancel();
+    bridgeEndpointController.dispose();
+    bridgeTokenController.dispose();
     super.dispose();
   }
 
@@ -403,7 +748,22 @@ class _DevicePrinterSettingsScreenState
       }
       final pref = await store.read(gateway.actor, b);
       final pick =
-          actual.where((t) => t.profileId == pref?.profileId).firstOrNull ??
+          actual
+              .where(
+                (t) =>
+                    t.profileId == pref?.profileId &&
+                    (pref?.deviceIdentifier == null ||
+                        t.deviceIdentifier == pref?.deviceIdentifier) &&
+                    (pref?.paper == null || t.paper == pref?.paper),
+              )
+              .firstOrNull ??
+          actual
+              .where(
+                (t) =>
+                    t.deviceIdentifier == pref?.deviceIdentifier &&
+                    t.paper == pref?.paper,
+              )
+              .firstOrNull ??
           actual
               .where(
                 (t) => rows.any(
@@ -420,8 +780,14 @@ class _DevicePrinterSettingsScreenState
         paper = pick?.paper;
         transport = pick?.transport;
         capabilities = info;
+        bridgeEndpointController.text = pref?.bridgeEndpoint ?? '';
+        bridgeTokenController.text = pref?.bridgeToken ?? '';
         direct =
-            pref?.direct == true && info.directPrint && info.canListPrinters;
+            pref?.direct == true &&
+            (kIsWeb
+                ? pref?.bridgeConfig != null
+                : info.directPrint && info.canListPrinters);
+        autoPrint = pref?.autoPrint == true;
         busy = false;
       });
     } catch (_) {
@@ -438,6 +804,22 @@ class _DevicePrinterSettingsScreenState
     if (busy || selected == null || branch == null) return;
     final scope = epoch, gateway = widget.gateway;
     final chosen = selected!, requestedDirect = direct;
+    final candidatePreference = PrinterDevicePreference(
+      chosen.profileId,
+      requestedDirect,
+      bridgeEndpoint: bridgeEndpointController.text,
+      bridgeToken: bridgeTokenController.text,
+      deviceIdentifier: chosen.deviceIdentifier,
+      paper: chosen.paper,
+    );
+    if (requestedDirect &&
+        (kIsWeb
+            ? candidatePreference.bridgeConfig == null
+            : capabilities?.directPrint != true ||
+                  capabilities?.canListPrinters != true)) {
+      setState(() => error = 'bridge_configuration');
+      return;
+    }
     setState(() {
       busy = true;
       error = null;
@@ -455,6 +837,29 @@ class _DevicePrinterSettingsScreenState
         throw StateError('Printer profile changed');
       }
       await store.save(gateway.actor, chosen, requestedDirect);
+      await store.saveBridge(
+        gateway.actor,
+        chosen.branchId,
+        bridgeEndpointController.text,
+        bridgeTokenController.text,
+      );
+      await store.setAutoPrint(gateway.actor, chosen.branchId, autoPrint);
+      if (kIsWeb && candidatePreference.bridgeConfig != null) {
+        final stored = PrinterDevicePreference(
+          chosen.profileId,
+          requestedDirect,
+          bridgeEndpoint: bridgeEndpointController.text,
+          bridgeToken: bridgeTokenController.text,
+          deviceIdentifier: chosen.deviceIdentifier,
+          paper: chosen.paper,
+          autoPrint: autoPrint,
+        );
+        await store.saveDeviceSettingsToBridge(
+          gateway.actor,
+          chosen.branchId,
+          preference: stored,
+        );
+      }
       if (mounted && scope == epoch) {
         setState(() {
           busy = false;
@@ -478,6 +883,22 @@ class _DevicePrinterSettingsScreenState
     final chosen = selected!;
     final scope = epoch, gateway = widget.gateway;
     final requestedDirect = direct;
+    final bridgePreference = PrinterDevicePreference(
+      chosen.profileId,
+      requestedDirect,
+      bridgeEndpoint: bridgeEndpointController.text,
+      bridgeToken: bridgeTokenController.text,
+      deviceIdentifier: chosen.deviceIdentifier,
+      paper: chosen.paper,
+    );
+    if (requestedDirect &&
+        (kIsWeb
+            ? bridgePreference.bridgeConfig == null
+            : capabilities?.directPrint != true ||
+                  capabilities?.canListPrinters != true)) {
+      setState(() => error = 'bridge_configuration');
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       builder: (c) => AlertDialog(
@@ -515,6 +936,7 @@ class _DevicePrinterSettingsScreenState
           .firstOrNull;
       if (profile == null) throw StateError('Printer unavailable');
       final actual = InvoicePrintTarget.fromProfile(profile);
+      final printTarget = invoiceTargetForDevice(actual, bridgePreference);
       final bytes =
           await (widget.diagnosticBuilder ?? buildPrinterDiagnosticPage)(
             actual,
@@ -522,12 +944,15 @@ class _DevicePrinterSettingsScreenState
       if (!mounted || scope != epoch) return;
       final result =
           await (widget.printingService ??
-                  InvoicePrintingService(
-                    adapters: [SystemInvoicePrinterAdapter(driver: driver)],
+                  invoicePrintingServiceForDevice(
+                    bridgePreference,
+                    driver: driver,
                   ))
               .submit(
                 bytes,
-                actual,
+                printTarget.withPrintJob(
+                  'qa-printer-test-${DateTime.now().millisecondsSinceEpoch}',
+                ),
                 documentName: 'Sabiha Hub printer test',
                 preferDirect: requestedDirect,
               );
@@ -562,16 +987,25 @@ class _DevicePrinterSettingsScreenState
           Text(
             _t(
               context,
-              'تعذر إكمال إعداد الطباعة. راجع الجلسة والصلاحيات والطابعة المتاحة.',
-              'Could not complete print setup. Check session, permissions and available printer.',
+              error == 'bridge_configuration'
+                  ? 'أدخل عنوان خدمة الطباعة المحلية والرمز السري الصحيحين قبل تفعيل الإرسال المباشر.'
+                  : 'تعذر إكمال إعداد الطباعة. راجع الجلسة والصلاحيات والطابعة المتاحة.',
+              error == 'bridge_configuration'
+                  ? 'Enter a valid local print service address and secret before enabling direct submission.'
+                  : 'Could not complete print setup. Check session, permissions and available printer.',
             ),
           ),
         if (message != null)
           Text(switch (message) {
             'saved' => _t(
               context,
-              'حُفظ الاختيار لهذا المستخدم والجهاز.',
-              'Choice saved for this user and device.',
+              'حُفظ الاختيار لهذا الجهاز والفرع، وسيبقى بعد تبديل مستخدم PIN.',
+              'Choice saved for this device and branch; it remains after a PIN user changes.',
+            ),
+            'bridge_configuration' => _t(
+              context,
+              'أدخل عنوان خدمة الطباعة المحلية والرمز السري الصحيحين قبل تفعيل الإرسال المباشر.',
+              'Enter a valid local print service address and secret before enabling direct submission.',
             ),
             'submitted' => _t(
               context,
@@ -711,16 +1145,55 @@ class _DevicePrinterSettingsScreenState
             title: Text(
               _t(
                 context,
-                'إرسال مباشر للطابعة المحددة إن دعمه النظام',
-                'Direct submission to selected printer when supported',
+                'إرسال مباشر عبر تعريف النظام أو الخدمة المحلية الآمنة',
+                'Direct submission through the OS driver or secure local service',
               ),
             ),
-            onChanged:
-                busy ||
-                    capabilities?.directPrint != true ||
-                    capabilities?.canListPrinters != true
-                ? null
-                : (v) => setState(() => direct = v),
+            onChanged: busy ? null : (v) => setState(() => direct = v),
+          ),
+          SwitchListTile(
+            key: const ValueKey('invoice_device_auto_print'),
+            value: autoPrint,
+            title: Text(
+              _t(
+                context,
+                'طباعة الفاتورة تلقائيًا بعد نجاح التحصيل',
+                'Print automatically after successful payment',
+              ),
+            ),
+            subtitle: Text(
+              _t(
+                context,
+                'لا تُرسل مهمة الطباعة إلا إذا كانت الطابعة الافتراضية المفعلة في إعدادات المالك تسمح بذلك.',
+                'A print job is queued only when the active owner printer profile also enables auto-print.',
+              ),
+            ),
+            onChanged: busy ? null : (v) => setState(() => autoPrint = v),
+          ),
+          TextFormField(
+            controller: bridgeEndpointController,
+            keyboardType: TextInputType.url,
+            decoration: InputDecoration(
+              labelText: _t(
+                context,
+                'خدمة الطباعة المحلية',
+                'Local print service',
+              ),
+              hintText: 'http://127.0.0.1:49321',
+            ),
+            enabled: !busy,
+          ),
+          TextFormField(
+            controller: bridgeTokenController,
+            obscureText: true,
+            decoration: InputDecoration(
+              labelText: _t(
+                context,
+                'رمز الاقتران لهذا الجهاز',
+                'Pairing secret for this device',
+              ),
+            ),
+            enabled: !busy,
           ),
           FilledButton(
             onPressed: busy || selected == null ? null : save,
