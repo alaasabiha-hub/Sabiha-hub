@@ -262,6 +262,13 @@ paper job should be sent while the printer is unavailable.
 - The app builds are prepared for QA testing only, not signed for store or
   public distribution. Owner-controlled Android upload signing and Apple
   signing/provisioning remain required for installable distribution artifacts.
+- On the currently open owner QA page, the employee/device management screen
+  reports that a recent MFA check is required before PIN setup and device
+  approval, and the approval control is disabled. I did not create PINs or
+  alter MFA/device security through another path. The latest cashier web app
+  is at the PIN screen; no cashier PIN was entered in this pass. These
+  authenticated UI steps therefore remain open, along with the 60-minute
+  multi-role session run and the 13 document-backed acceptance cases.
 - Git integration branch remains `codex/qa-integration-20261206`. The branch
   is clean after the QA migration filename reconciliation; no production
   branch was changed. Release bundle files and local Firebase configuration
