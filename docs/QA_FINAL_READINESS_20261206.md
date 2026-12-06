@@ -37,6 +37,11 @@ release.
   production cryptography was not weakened.
 - `flutter analyze lib test --no-pub`: no issues found on this integration
   snapshot.
+- Follow-up auth-isolation verification on 2026-12-07: the tab-lease and
+  configuration tests passed 16/16, and the vendored GoTrue per-tab broadcast
+  key tests passed 2/2. These verify unique storage slots and fail-closed
+  cross-tab channel scoping; they do not replace a 60-minute live run with four
+  independently authenticated roles.
 - Local database migration/integration suite: 164 scenarios passed.
 - Local backup, schedule, and storage-archive tests: 22 passed.
 - Integrated restore drill completed against a separate local Supabase Docker
