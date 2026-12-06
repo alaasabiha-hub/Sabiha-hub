@@ -122,3 +122,38 @@ paper job should be sent while the printer is unavailable.
 - Individual grant, identity, branch-scope, PIN-session, and idempotency review
   for the 30 authenticated-callable `SECURITY DEFINER` functions is in
   `QA_SECURITY_DEFINER_REVIEW_20261206.md`.
+
+## Integration and regression-count reconciliation
+
+- A file-by-file comparison found the same 242 Dart test files in the source
+  QA checkout and this integration checkout. No test file or application
+  function was dropped by the snapshot integration. The only test-source
+  change is the vault test's timeout allowance; two SQL migrations and two SQL
+  test files differ only in whitespace/newline formatting. The separate
+  `supabase/.temp/cli-latest` difference is CLI metadata, not application code.
+- The older `1,309 passed / 10 skipped` figure is not backed by a preserved
+  command/environment log and is not reproducible from the current clean
+  integration checkout. Current full-run evidence is `1,277 passed / 13
+  skipped / 0 failed`; the earlier full run in this work sequence was `1,272
+  passed / 13 skipped / 5 failed`, with the five failures limited to vault
+  test deadlines under full-suite load. Raising only those test deadlines and
+  rerunning produced the current result. Existing historical notes also record
+  other suite sizes, so the 1,309 figure must not be used as a comparable
+  baseline without its original invocation and fixtures.
+- The current 13 skips are fixture/session gated: no private QA document paths
+  or independent owner/customer loopback sessions were supplied to the test
+  runner. The prior ignored `tmp/qa_acceptance` files are simulation fixtures
+  (for example, `QA-ACCEPT-RECEIPT-*` with `qa_simulation: true` and
+  `sandbox_succeeded`), not proof that the required documents were issued by
+  the current QA system workflows. They were not used to claim acceptance.
+- The original QA checkout also contained two tracked documentation files
+  omitted from the first snapshot overlay (`PROJECT_HANDOFF.md` and
+  `docs/STAGING.md`) and current owner edits to `docs/IMPLEMENTATION_STATUS.md`.
+  They have been restored to this integration branch. The report and security
+  review above were retained alongside them. No untracked work/output or
+  temporary secrets were copied.
+- Current UI observation shows the local QA cashier with an empty order and a
+  separate staff/owner dashboard page. It does not prove simultaneous active
+  owner, customer, manager, and cashier sessions. The document-producing
+  acceptance cases still require authenticated QA identities and actual
+  records; no payment or refund was created in this pass.
