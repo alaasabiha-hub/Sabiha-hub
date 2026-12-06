@@ -162,3 +162,13 @@ paper job should be sent while the printer is unavailable.
   owner, customer, manager, and cashier sessions. The document-producing
   acceptance cases still require authenticated QA identities and actual
   records; no payment or refund was created in this pass.
+- Additional live cashier UI check on QA port 8768: a 35 EGP product was added
+  to an open draft without selecting a customer or vehicle; the open-invoice
+  list showed “customer not selected.” The draft was cancelled from that list;
+  the UI then showed no saved drafts and an audit-confirmed cancellation. A
+  page reload returned the kiosk to PIN, so the post-reload list could not be
+  rechecked without a fresh PIN entry. The observed draft total was 70 EGP
+  after two taps on the product tile; this was not a payment, was cancelled,
+  and does not prove the zero-stock path because stock status was not inspected.
+  No manager PIN, discount, refund, or printer failure was exercised in this
+  UI pass.
