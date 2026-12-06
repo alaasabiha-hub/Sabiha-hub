@@ -1,0 +1,10 @@
+{
+  "enabled": false,
+  "status_file": "~/Library/Application Support/SabihaHub/local-supabase/status.json",
+  "backup_dir": "~/Documents/SabihaHub-Encrypted-Backups",
+  "key_file": "~/.config/sabiha-hub/local-backup.key",
+  "state_file": "~/Library/Application Support/SabihaHub/backup-schedule-state.json",
+  "docker": "/usr/local/bin/docker",
+  "timeout_seconds": 900,
+  "retention_days_report_only": 90
+}

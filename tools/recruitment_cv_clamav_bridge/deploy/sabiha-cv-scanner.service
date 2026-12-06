@@ -1,0 +1,36 @@
+[Unit]
+Description=Sabiha Hub private recruitment PDF scanner bridge
+After=network-online.target clamav-freshclam.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=sabiha-cvscan
+Group=sabiha-cvscan
+SupplementaryGroups=clamav
+WorkingDirectory=/opt/sabiha-cv-scanner
+Environment=PATH=/usr/bin:/bin
+Environment=DENO_DIR=/var/cache/sabiha-cv-scanner
+EnvironmentFile=/etc/sabiha-cv-scanner.env
+CacheDirectory=sabiha-cv-scanner
+ExecStart=/usr/local/bin/deno run --allow-net=127.0.0.1:8787 --allow-env=RECRUITMENT_CV_SCANNER_TOKEN,PATH --allow-run=/usr/bin/clamscan /opt/sabiha-cv-scanner/main.ts
+Restart=on-failure
+RestartSec=3s
+TimeoutStopSec=15s
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectSystem=strict
+ProtectHome=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+LockPersonality=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+SystemCallArchitectures=native
+LimitNOFILE=128
+
+[Install]
+WantedBy=multi-user.target

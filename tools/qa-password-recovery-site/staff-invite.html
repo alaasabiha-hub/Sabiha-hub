@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Sabiha Hub | قبول دعوة الموظف</title>
+  <link rel="stylesheet" href="styles.css">
+  <script src="config.js"></script>
+  <script type="module" src="staff-invite.js"></script>
+</head>
+<body>
+  <main>
+    <div class="language-row"><button id="language" type="button">English</button></div>
+    <img class="brand-logo" src="sabiha-logo.svg" alt="Sabiha Hub">
+    <h1 id="title">إعداد حساب الموظف</h1>
+    <p id="intro">أنشئ كلمة مرور لقبول دعوة الموظف. هذا المسار مخصص لدعوات الفريق فقط.</p>
+    <section id="password-panel" hidden>
+      <p id="identity-note">رابط الدعوة صالح لمرة واحدة. لا تشارك هذا الرابط مع أي شخص.</p>
+      <form id="password-form" novalidate>
+        <label id="password-label" for="password">كلمة المرور</label>
+        <input id="password" type="password" autocomplete="new-password" minlength="8" required>
+        <label id="confirm-label" for="confirm">تأكيد كلمة المرور</label>
+        <input id="confirm" type="password" autocomplete="new-password" minlength="8" required>
+        <button id="save-button" type="submit">تفعيل حساب الموظف</button>
+      </form>
+    </section>
+    <div id="message" class="message" role="status" aria-live="polite" hidden></div>
+    <footer id="footer">إذا لم تكن تتوقع هذه الدعوة، أغلق الصفحة وأبلغ إدارة Sabiha Hub.</footer>
+  </main>
+</body>
+</html>

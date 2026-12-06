@@ -1,0 +1,36 @@
+[functions.dispatch-marketing-campaigns]
+verify_jwt = false
+
+[functions.dispatch-document-expiry-alerts]
+verify_jwt = false
+
+[functions.analyze-business-document]
+verify_jwt = true
+
+[functions.ask-business-documents]
+verify_jwt = true
+
+[functions.paymob-sandbox]
+verify_jwt = false
+
+[functions.paymob-webhook]
+verify_jwt = false
+
+# Upload is authorized by a short-lived, single-use application capability;
+# download separately requires an authenticated owner JWT inside the handler.
+[functions.recruitment-cv]
+verify_jwt = false
+
+[functions.owner-evidence-advisor]
+verify_jwt = true
+
+[functions.staff-admin]
+verify_jwt = true
+
+[functions.cashier-pin]
+verify_jwt = true
+
+# This endpoint accepts one-time 256-bit QA device pairing codes without an
+# Auth session; administrative requests validate the owner Auth session and role server-side.
+[functions.cashier-terminal]
+verify_jwt = false
