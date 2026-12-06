@@ -4329,9 +4329,15 @@ await test('cash and verified terminal installments settle one mixed sale and sp
  // booking invoice. This is a local synthetic path, not a hosted sale.
  const bookingRequest='00000000-0000-4000-8000-000000000303';
  const addonQuoteRequest='00000000-0000-4000-8000-000000000304';
- const addonStart=await scalar("select (((clock_timestamp() at time zone 'Africa/Cairo')::date+3)::timestamp+time '10:00') at time zone 'Africa/Cairo'");
+ const bookingVehicle='00000000-0000-4000-8000-000000000311';
+ // The same car already has an 11:00 booking on this service day. Keep the
+ // accepted add-on in a later, non-overlapping slot rather than bypassing the
+ // real vehicle-overlap guard.
+ const addonStart=await scalar("select (((clock_timestamp() at time zone b.time_zone)::date+3)::timestamp+time '12:00') at time zone b.time_zone from public.business_branches b where b.branch_id=$1",[branch]);
+ await identity(owner,'postgres');
+ await db.query("insert into public.vehicles(id,customer_id,brand,model,plate_number,vehicle_class_code) values($1,$2,'Synthetic','Mixed sale add-on vehicle','QA-MIXED-ADDON','sedan')",[bookingVehicle,alice]);
  await identity(alice,'authenticated');
- const booking=await scalar("select public.place_customer_service_booking($1,$2,$3,$4,(clock_timestamp() at time zone 'Africa/Cairo')::date+2,'11:00'::time,150,null)",[bookingRequest,bookingService,branch,vehicle]);
+ const booking=await scalar("select public.place_customer_service_booking($1,$2,$3,$4,(clock_timestamp() at time zone b.time_zone)::date+2,'11:00'::time,150,null) from public.business_branches b where b.branch_id=$5",[bookingRequest,bookingService,branch,bookingVehicle,branch]);
  const bookingTaxTerms=await scalar('select public.get_booking_invoice_terms($1)',[booking.invoice_id]);
  assert.equal(bookingTaxTerms.state,'customer_acceptance_required');
  await scalar('select public.accept_customer_booking_tax_quote($1,$2,$3)',[
@@ -4452,6 +4458,7 @@ await test('cash and verified terminal installments settle one mixed sale and sp
  // against the already-settled original cash invoice. The invoice and its
  // accepted tax snapshot stay intact; only that exact service line is returned.
  const returnBookingRequest='00000000-0000-4000-8000-000000000321';
+ const returnVehicle='00000000-0000-4000-8000-000000000312';
  const returnTaxAcceptance='00000000-0000-4000-8000-000000000322';
  const returnAddonRequest='00000000-0000-4000-8000-000000000323';
  const returnPointsReservation='00000000-0000-4000-8000-000000000324';
@@ -4460,8 +4467,10 @@ await test('cash and verified terminal installments settle one mixed sale and sp
  const returnCashPart='00000000-0000-4000-8000-000000000327';
  const serviceReturnRequest='00000000-0000-4000-8000-000000000328';
  const returnAddonStart=await scalar("select (((clock_timestamp() at time zone 'Africa/Cairo')::date+9)::timestamp+time '10:00') at time zone 'Africa/Cairo'");
+ await identity(owner,'postgres');
+ await db.query("insert into public.vehicles(id,customer_id,brand,model,plate_number,vehicle_class_code) values($1,$2,'Synthetic','Returned add-on vehicle','QA-RETURN-ADDON','sedan')",[returnVehicle,alice]);
  await identity(alice,'authenticated');
- const returnBooking=await scalar("select public.place_customer_service_booking($1,$2,$3,$4,(clock_timestamp() at time zone 'Africa/Cairo')::date+8,'11:00'::time,150,null)",[returnBookingRequest,bookingService,branch,vehicle]);
+ const returnBooking=await scalar("select public.place_customer_service_booking($1,$2,$3,$4,(clock_timestamp() at time zone 'Africa/Cairo')::date+8,'11:00'::time,150,null)",[returnBookingRequest,bookingService,branch,returnVehicle]);
  const returnTerms=await scalar('select public.get_booking_invoice_terms($1)',[returnBooking.invoice_id]);
  await scalar('select public.accept_customer_booking_tax_quote($1,$2,$3)',[returnTaxAcceptance,returnBooking.invoice_id,returnTerms.terms_hash]);
  await identity(owner,'authenticated');
@@ -4825,9 +4834,12 @@ await test('approved inspection amendment preserves original and requires owner 
  await identity(alice,'authenticated');assert.equal(await scalar('select count(*) from vehicle_inspections'),2);
 });
 await test('branch can require approved before and after reports before service completion',async()=>{
- await identity('','postgres');await db.query("update business_branch_hours set opens_at='00:00',closes_at='23:59' where branch_id=$1 and weekday=extract(dow from current_date)::integer",[branch2.branch_id]);
- await identity(alice,'authenticated');const slot=await scalar("select slot_time from public.available_booking_slots($1,$2,current_date) where slot_time>(clock_timestamp() at time zone 'Africa/Cairo')::time order by slot_time limit 1",[branch2.branch_id,branchService.item_id]);assert.ok(slot);
- await db.query("select public.change_customer_booking(gen_random_uuid(),$1,'reschedule',current_date,$2)",[branchBooking.booking_id,slot]);
+ const branchDay=await scalar('select (clock_timestamp() at time zone time_zone)::date from public.business_branches where branch_id=$1',[branch2.branch_id]);
+ await identity('','postgres');await db.query(`insert into public.business_branch_hours(branch_id,weekday,is_open,opens_at,closes_at)
+   select $1,d,true,'00:00','24:00' from generate_series(0,6) d
+   on conflict(branch_id,weekday) do update set is_open=true,opens_at='00:00',closes_at='24:00'`,[branch2.branch_id]);
+ await identity(alice,'authenticated');const slot=await scalar("select slot_time from public.available_booking_slots($1,$2,$3::date) where slot_time>(clock_timestamp() at time zone (select time_zone from public.business_branches where branch_id=$1))::time order by slot_time limit 1",[branch2.branch_id,branchService.item_id,branchDay]);assert.ok(slot);
+ await db.query("select public.change_customer_booking(gen_random_uuid(),$1,'reschedule',$2::date,$3)",[branchBooking.booking_id,branchDay,slot]);
  await identity(owner,'authenticated');await db.query('update business_branches set inspection_required=true where branch_id=$1',[branch2.branch_id]);
  await db.query("update bookings set status='confirmed' where id=$1",[branchBooking.booking_id]);await db.query("update bookings set status='in_progress' where id=$1",[branchBooking.booking_id]);
  await assert.rejects(()=>db.query("update bookings set status='completed' where id=$1",[branchBooking.booking_id]),/before and after inspections/);
@@ -5031,6 +5043,7 @@ await test('daily close blocks an unapproved shift spanning its date',async()=>{
 await test('inventory COGS uses FIFO receipt costs and keeps unknown stock visible',async()=>{
  await identity('','postgres');
  const branch=await scalar('select default_branch_id()');
+ const businessDay=await scalar('select private.fleet_current_business_day($1)::text',[branch]);
  const supplier='00000000-0000-4000-8000-000000000930';
  await db.query("insert into business_suppliers(supplier_id,branch_id,name,created_by) values($1,$2,'Local FIFO supplier',$3)",[supplier,branch,owner]);
  // Establish an explicitly counted opening balance; opening cost is unknown.
@@ -5053,7 +5066,7 @@ await test('inventory COGS uses FIFO receipt costs and keeps unknown stock visib
  await db.query('update business_catalog_items set stock_quantity=1 where item_id=$1',[product]);
  await db.query("insert into business_inventory_movements(request_id,branch_id,item_id,event_type,before_quantity,after_quantity,reason,actor_id,invoice_id) values(gen_random_uuid(),$1,$2,'pos_sale',5,1,'Local FIFO sale fixture',$3,'COST-KNOWN')",[branch,product,owner]);
  await identity(owner,'authenticated');
- const window=await scalar("select public.get_owner_inventory_cost_context($1,current_date,current_date)",[branch]);
+ const window=await scalar('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]);
  assert.equal(Number(window.inventory_cogs_known),240);
  assert.equal(Number(window.known_cost_units),4);
  assert.equal(Number(window.unknown_cost_units),1);
@@ -5063,7 +5076,7 @@ await test('inventory COGS uses FIFO receipt costs and keeps unknown stock visib
  await db.query('update business_catalog_items set stock_quantity=2 where item_id=$1',[product]);
  await db.query("insert into business_inventory_movements(request_id,branch_id,item_id,event_type,before_quantity,after_quantity,reason,actor_id,invoice_id) values(gen_random_uuid(),$1,$2,'pos_refund',1,2,'Local one-unit returned-stock fixture',$3,'COST-KNOWN')",[branch,product,owner]);
  await identity(owner,'authenticated');
- const afterReturn=await scalar("select public.get_owner_inventory_cost_context($1,current_date,current_date)",[branch]);
+ const afterReturn=await scalar('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]);
  assert.equal(Number(afterReturn.inventory_cogs_known),190,'one returned FIFO unit reverses its original 50 EGP cost');
  assert.equal(Number(afterReturn.known_cost_units),3);
  assert.equal(Number(afterReturn.unknown_cost_units),1);
@@ -5071,11 +5084,12 @@ await test('inventory COGS uses FIFO receipt costs and keeps unknown stock visib
  await identity('','postgres');
  assert.equal(await scalar("select has_table_privilege('authenticated','private.inventory_cogs_allocations','select')"),false);
  await identity(alice,'authenticated');
- await assert.rejects(()=>db.query("select public.get_owner_inventory_cost_context($1,current_date,current_date)",[branch]),/Owner inventory cost report access/);
+ await assert.rejects(()=>db.query('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]),/Owner inventory cost report access/);
 });
 await test('service completion snapshots branch recipe, issues materials once and reports unknown cost truthfully',async()=>{
  await identity('','postgres');
  const branch=await scalar('select default_branch_id()');
+ const businessDay=await scalar('select private.fleet_current_business_day($1)::text',[branch]);
  const supplier='00000000-0000-4000-8000-000000000940';
  const serviceOrder='00000000-0000-4000-8000-000000000941';
  const parentOrder='00000000-0000-4000-8000-000000000942';
@@ -5123,7 +5137,7 @@ await test('service completion snapshots branch recipe, issues materials once an
  await assert.rejects(()=>db.query("insert into private.cashier_service_earnings(order_id,staff_id,work_event) values($1,$2,$3)",[serviceOrder,employee,event]),/duplicate key/);
  assert.equal(Number(await scalar("select count(*) from public.business_inventory_movements where invoice_id=$1 and event_type='service_use'",[invoice])),1,'a repeated completion event cannot issue materials twice');
  await identity(owner,'authenticated');
- const window=await scalar("select public.get_owner_inventory_cost_context($1,current_date,current_date)",[branch]);
+ const window=await scalar('select public.get_owner_inventory_cost_context($1,$2::date,$2::date)',[branch,businessDay]);
  assert.equal(Number(window.service_material_cogs_known),15);
  assert.equal(Number(window.service_material_unknown_cost_units),0);
  assert.equal(Number(window.service_work_units_completed)>=1,true);
@@ -5803,10 +5817,10 @@ await test('supplier return credit notes reverse exact unconsumed FIFO lots once
  const settlement='00000000-0000-4000-8000-000000003208';
  await db.query("insert into public.business_catalog_items(item_id,branch_id,item_type,name,name_en,price,stock_quantity,is_active) values($1,$2,'product','Supplier return test stock','Supplier return test stock',25,0,true)",[item,branch]);
  await db.query("insert into public.business_suppliers(supplier_id,branch_id,name,created_by) values($1,$2,'Supplier return test supplier',$3)",[supplier,branch,owner]);
- await identity(owner,'authenticated');
- const purchaseReportBefore=await scalar('select public.get_owner_inventory_purchase_summary($1,current_date,current_date)',[branch]);
+ await identity(owner,'postgres');const businessDay=await scalar('select private.fleet_current_business_day($1)::text',[branch]);await identity(owner,'authenticated');
+ const purchaseReportBefore=await scalar('select public.get_owner_inventory_purchase_summary($1,$2::date,$2::date)',[branch,businessDay]);
  await db.query("select public.create_inventory_purchase($1,$2,$3,'Supplier return test invoice',$4::jsonb)",[purchase,branch,supplier,JSON.stringify([{item_id:item,quantity:4,unit_cost:10}])]);
- await db.query('select public.mark_inventory_purchase_ordered($1,$2,current_date)',[orderRequest,purchase]);
+ await db.query('select public.mark_inventory_purchase_ordered($1,$2,$3::date)',[orderRequest,purchase,businessDay]);
  await db.query('select public.receive_inventory_purchase($1,$2,$3::jsonb)',[receipt,purchase,JSON.stringify([{item_id:item,quantity:4}])]);
  let context=await scalar('select public.get_inventory_supplier_return_context($1)',[branch]);
  assert.equal(context.can_record_return,true);assert.equal(context.tax_inferred,false);assert.equal(context.cash_payment_executed,false);
@@ -5851,14 +5865,14 @@ await test('supplier return credit notes reverse exact unconsumed FIFO lots once
  context=await scalar('select public.get_inventory_supplier_return_context($1)',[branch]);row=context.purchases.find(x=>x.purchase_id===purchase);
  assert.equal(row.returnable_lines.length,0,'fully returned receipt lots are no longer eligible');assert.equal(row.returns.length,2);
  await identity(owner,'authenticated');
- const purchaseReportAfter=await scalar('select public.get_owner_inventory_purchase_summary($1,current_date,current_date)',[branch]);
+ const purchaseReportAfter=await scalar('select public.get_owner_inventory_purchase_summary($1,$2::date,$2::date)',[branch,businessDay]);
  assert.equal(Number(purchaseReportAfter.supplier_credit_note_value_before_tax)-Number(purchaseReportBefore.supplier_credit_note_value_before_tax),40);
  assert.equal(Number(purchaseReportAfter.net_received_inventory_value_before_tax)-Number(purchaseReportBefore.net_received_inventory_value_before_tax),0,
    'fully returned pre-tax purchase value nets to zero inventory movement without being shown as income');
  const supplierReport=purchaseReportAfter.by_supplier.find(x=>x.supplier_id===supplier);
  assert.equal(Number(supplierReport.received_inventory_value),40);assert.equal(Number(supplierReport.supplier_credit_note_value_before_tax),40);
  assert.equal(Number(supplierReport.net_received_inventory_value_before_tax),0);
- const forecast=await scalar('select public.get_owner_comprehensive_cash_flow_forecast($1,current_date)',[branch]);
+ const forecast=await scalar('select public.get_owner_comprehensive_cash_flow_forecast($1,$2::date)',[branch,businessDay]);
  assert.equal(Number(forecast.supplier_settlement_reconciliation.recorded_supplier_credit_note_base_last_84_days),40);
  assert.equal(forecast.supplier_settlement_reconciliation.supplier_credit_note_is_cash,false);
  assert.equal(forecast.supplier_settlement_reconciliation.supplier_credit_note_tax_inferred,false);
@@ -6103,7 +6117,7 @@ await test('owner cash-flow forecast uses synthetic complete weeks, exact dated 
  await db.query("insert into public.business_suppliers(supplier_id,branch_id,name,created_by) values($1,$2,'Isolated forecast supplier',$3)",[supplier,branch,owner]);
  await identity(owner,'authenticated');
  await db.query("select public.create_inventory_purchase($1,$2,$3,'Isolated forecast receipt',$4::jsonb)",[supplierPurchase,branch,supplier,JSON.stringify([{item_id:supplierItem,quantity:2,unit_cost:20}])]);
- await db.query('select public.mark_inventory_purchase_ordered($1,$2,current_date)',[supplierOrder,supplierPurchase]);
+ await db.query('select public.mark_inventory_purchase_ordered($1,$2,$3::date)',[supplierOrder,supplierPurchase,asOf]);
  await db.query('select public.receive_inventory_purchase($1,$2,$3::jsonb)',[supplierReceipt,supplierPurchase,JSON.stringify([{item_id:supplierItem,quantity:2}])]);
  await db.query("select public.record_inventory_supplier_settlement($1,$2,40,'cash','','Isolated forecast supplier settlement')",[supplierSettlement,supplierPurchase]);
  await identity('','postgres');
@@ -6138,7 +6152,7 @@ await test('owner cash-flow forecast uses synthetic complete weeks, exact dated 
  const replay=await scalar(`select public.record_owner_cashflow_balance_snapshot($1,$2,$3,500,700,'verified QA test balances')`,[requestId,branch,snapshotTime]);
  assert.equal(replay.idempotent_replay,true,'same immutable request is safely idempotent');
  await assert.rejects(()=>db.query(`select public.record_owner_cashflow_balance_snapshot($1,$2,$3,501,700,'verified QA test balances')`,[requestId,branch,snapshotTime]),/request id was reused/);
- const forecast=await scalar('select public.get_owner_comprehensive_cash_flow_forecast($1,current_date)',[branch]);
+ const forecast=await scalar('select public.get_owner_comprehensive_cash_flow_forecast($1,$2::date)',[branch,asOf]);
  assert.equal(forecast.branch_id,branch);assert.equal(forecast.currency,'EGP');
  assert.equal(Number(forecast.supplier_settlement_reconciliation.recorded_external_outflow_last_84_days),40,
    'only already-confirmed synthetic supplier settlements are reported as historical outflow');

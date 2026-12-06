@@ -213,17 +213,15 @@ paper job should be sent while the printer is unavailable.
   and keeps the previous Cairo field as a compatibility fallback.
 - Verification: targeted Flutter analysis passed; cashier checkout/invoice
   tests passed 4/4. All SQL migrations replayed in the isolated PGlite harness,
-  including the new migration. A continue-after-failure integration run reached
-  and passed the automatic invoice-search/print-outbox scenario; it recorded
-  158 passed scenarios and six other failures. The normal suite stops on its
-  first failure and is not green.
-- The six remaining PGlite failures are not marked as passes: synthetic booking
-  add-on fixture rejected by the booking capacity trigger; inspection report
-  fixture produced no available slot; three inventory/supplier cost report
-  fixtures returned zero instead of their expected dated amounts; and the
-  cash-flow fixture used a date different from the selected branch's current
-  business date. These need separate fixture/root-cause work and are outside
-  the invoice timestamp change.
+  including the new migration. The full database integration run now passes
+  164/164 scenarios. It includes branch-local invoice search matching the
+  stored issue instant, printer-outbox retries, coupon/loyalty/refund tests,
+  branch isolation, and inventory/finance reconciliation. PGlite uses an
+  in-memory database and does not prove hosted Supabase or real UI operation.
+- To make the integration run deterministic without weakening product rules,
+  the synthetic booking fixtures now use distinct vehicles and non-overlapping
+  local slots; report fixtures use the selected branch business date instead
+  of assuming the host's UTC date equals Cairo business date.
 - No hosted Supabase project was changed. The separate `supabase-local`
   container is identified by its local project config and migration history;
   it trails the integration branch, so the new migration was not applied out
