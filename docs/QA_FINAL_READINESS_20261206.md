@@ -56,12 +56,17 @@ release.
 - The active local cashier and staff/owner QA pages responded. A new empty
   cashier order was visible. No sale, refund, or paper-print task was run in
   this final security/build pass.
-- QA web cashier, Android debug APK, and iOS debug app builds succeeded with
-  the QA-only config. The iOS app is unsigned. None of these artifacts was
-  uploaded, signed for distribution, or published. Local artifacts:
+- QA web, Android Debug/Release APK, and iOS Debug/Release app builds succeeded
+  with the QA-only config. Android Release is 113.9 MB and has no APK signing
+  entries; iOS Release is 42.1 MB and has no code signature. Debug APK is 192
+  MB; iOS Debug is unsigned. Local artifacts:
   `build/qa-cashier-acceptance-20261206/`,
-  `build/app/outputs/flutter-apk/app-debug.apk`, and
-  `build/ios/iphoneos/Runner.app`.
+  `build/app/outputs/flutter-apk/app-debug.apk`,
+  `build/app/outputs/flutter-apk/app-release.apk`,
+  `build/ios/iphoneos/Runner.app` (Debug), and
+  `build/ios/Release-iphoneos/Runner.app` (Release). No build was uploaded,
+  signed for distribution, or published. Android signing keystore and Apple
+  provisioning/signing remain owner-controlled prerequisites.
 
 ## Acceptance cases still requiring real QA records/sessions
 
