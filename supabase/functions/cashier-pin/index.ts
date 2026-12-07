@@ -22,7 +22,10 @@ function validPinPermissions(value: unknown): value is Record<string, unknown> {
   const numericCaps = ['max_discount_percent', 'max_discount_amount'];
   return (permissions.cashier === true || permissions.manager_discount_approval === true ||
     permissions.loyalty_redemption_approval === true) && Object.entries(permissions).every(([key, enabled]) => {
-    if (booleanPermissions.includes(key)) return typeof enabled === 'boolean' && (key === 'cashier' ? enabled : true);
+    // A manager-approval PIN is deliberately allowed without cashier/sales
+    // access. The outer predicate requires at least one permitted capability;
+    // each explicitly supplied flag is then validated only for its type.
+    if (booleanPermissions.includes(key)) return typeof enabled === 'boolean';
     if (numericCaps.includes(key)) return typeof enabled === 'number' && Number.isFinite(enabled) && enabled >= 0 &&
       (key === 'max_discount_percent' ? enabled <= 100 : enabled <= 1_000_000);
     return false;
@@ -79,7 +82,14 @@ Deno.serve(async (req: Request) => {
       if (ownerError || owner !== true) return response(403, { error: 'Active owner authorization required.' });
       if (action === 'set') {
         if (!uuid(data.worker_id)) return response(400, { error: 'Choose an operational worker.' });
-        const pin = newPin();
+        // Manual PINs are accepted only when the owner explicitly chooses
+        // manual setup in the authenticated owner screen. The database stores
+        // only a salted verification hash; this value is returned once after
+        // the write succeeds and is never logged or recoverably stored.
+        const pin = typeof data.pin === 'string' ? data.pin : newPin();
+        if (!/^\d{6}$/.test(pin)) {
+          return response(400, { error: 'PIN must contain exactly six digits.' });
+        }
         const permissions = data.permissions && typeof data.permissions === 'object' ? data.permissions : { cashier: true };
         if (!validPinPermissions(permissions)) {
           return response(400, { error: 'Choose supported employee permissions and valid discount limits.' });

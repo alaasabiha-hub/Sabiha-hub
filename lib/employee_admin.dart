@@ -1752,6 +1752,10 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
       'booking_management',
     );
     final profileAllowsCashier = _workerProfileAllows(workerId, 'cashier');
+    // Booking PIN access is part of the cashier surface. The linked profile
+    // must grant both capabilities; approval-only managers stay non-cashiers.
+    final profileAllowsPinBooking =
+        profileAllowsBookingManagement && profileAllowsCashier;
     final selected = <String>{
       for (final key in const [
         'cashier',
@@ -1769,12 +1773,12 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                 profileAllowsManagerApproval) &&
             (key != 'loyalty_redemption_approval' ||
                 profileAllowsLoyaltyApproval) &&
-            (key != 'booking_management' || profileAllowsBookingManagement))
+            (key != 'booking_management' || profileAllowsPinBooking))
           key,
     };
     if (existing == null) {
       if (profileAllowsCashier) selected.add('cashier');
-      if (profileAllowsBookingManagement) selected.add('booking_management');
+      if (profileAllowsPinBooking) selected.add('booking_management');
       if (profileAllowsManagerApproval) {
         selected.add('manager_discount_approval');
       }
@@ -1784,7 +1788,10 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
     }
     var maxPercentValue = '${existingPermissions['max_discount_percent'] ?? 0}';
     var maxAmountValue = '${existingPermissions['max_discount_amount'] ?? 0}';
-    final allowed = await showDialog<Map<String, dynamic>>(
+    var manualPinMode = false;
+    var manualPinValue = '';
+    String? manualPinError;
+    final setup = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
@@ -1835,8 +1842,12 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                               row.$1 == 'booking_management'
                           ? Text(
                               t(
-                                'يتطلب تفعيل الصلاحية المستقلة في ملف الموظف وحسابًا مرتبطًا.',
-                                'Requires the separate employee permission, linked staff account and branch access.',
+                                row.$1 == 'booking_management'
+                                    ? 'يتطلب صلاحية الكاشير وإدارة الحجوزات في الملف المرتبط والفرع نفسه.'
+                                    : 'يتطلب تفعيل الصلاحية المستقلة في ملف الموظف وحسابًا مرتبطًا.',
+                                row.$1 == 'booking_management'
+                                    ? 'Requires cashier and booking-management permissions on the linked profile and same branch.'
+                                    : 'Requires the separate employee permission, linked staff account and branch access.',
                               ),
                             )
                           : null,
@@ -1846,7 +1857,7 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                               row.$1 == 'loyalty_redemption_approval' &&
                                   !profileAllowsLoyaltyApproval ||
                               row.$1 == 'booking_management' &&
-                                  !profileAllowsBookingManagement
+                                  !profileAllowsPinBooking
                           ? null
                           : (value) => update(() {
                               if (value == true) {
@@ -1904,6 +1915,43 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                       ),
                     ),
                   ),
+                  SwitchListTile.adaptive(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(t('تعيين PIN يدويًا', 'Set PIN manually')),
+                    subtitle: Text(
+                      t(
+                        'اتركه مغلقًا لتوليد رمز عشوائي آمن من الخادم.',
+                        'Leave off to generate a secure random code on the server.',
+                      ),
+                    ),
+                    value: manualPinMode,
+                    onChanged: (value) => update(() {
+                      manualPinMode = value;
+                      manualPinValue = '';
+                      manualPinError = null;
+                    }),
+                  ),
+                  if (manualPinMode)
+                    TextFormField(
+                      obscureText: true,
+                      keyboardType: TextInputType.number,
+                      autofillHints: const [],
+                      inputFormatters: [
+                        FilteringTextInputFormatter.digitsOnly,
+                        LengthLimitingTextInputFormatter(6),
+                      ],
+                      onChanged: (value) => update(() {
+                        manualPinValue = value;
+                        manualPinError = null;
+                      }),
+                      decoration: InputDecoration(
+                        labelText: t(
+                          'PIN جديد (6 أرقام)',
+                          'New PIN (6 digits)',
+                        ),
+                        errorText: manualPinError,
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1928,28 +1976,41 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                     amount < 0) {
                   return;
                 }
+                if (manualPinMode &&
+                    !RegExp(r'^\d{6}$').hasMatch(manualPinValue)) {
+                  update(() {
+                    manualPinError = t(
+                      'أدخل ستة أرقام بالضبط.',
+                      'Enter exactly six digits.',
+                    );
+                  });
+                  return;
+                }
                 Navigator.pop(ctx, {
-                  for (final key in const [
-                    'cashier',
-                    'booking_management',
-                    'invoice_discount',
-                    'discount_order',
-                    'refunds',
-                    'cancel',
-                    'price_edit',
-                    'manager_discount_approval',
-                    'loyalty_redemption_approval',
-                  ])
-                    key:
-                        selected.contains(key) &&
-                        (key != 'manager_discount_approval' ||
-                            profileAllowsManagerApproval) &&
-                        (key != 'loyalty_redemption_approval' ||
-                            profileAllowsLoyaltyApproval) &&
-                        (key != 'booking_management' ||
-                            profileAllowsBookingManagement),
-                  'max_discount_percent': percent,
-                  'max_discount_amount': amount,
+                  'permissions': {
+                    for (final key in const [
+                      'cashier',
+                      'booking_management',
+                      'invoice_discount',
+                      'discount_order',
+                      'refunds',
+                      'cancel',
+                      'price_edit',
+                      'manager_discount_approval',
+                      'loyalty_redemption_approval',
+                    ])
+                      key:
+                          selected.contains(key) &&
+                          (key != 'manager_discount_approval' ||
+                              profileAllowsManagerApproval) &&
+                          (key != 'loyalty_redemption_approval' ||
+                              profileAllowsLoyaltyApproval) &&
+                          (key != 'booking_management' ||
+                              profileAllowsPinBooking),
+                    'max_discount_percent': percent,
+                    'max_discount_amount': amount,
+                  },
+                  'manual_pin': manualPinMode ? manualPinValue : null,
                 });
               },
               child: Text(
@@ -1960,7 +2021,11 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
         ),
       ),
     );
-    if (allowed == null) return;
+    if (setup == null) return;
+    final allowed = Map<String, dynamic>.from(
+      (setup['permissions'] as Map?) ?? const {},
+    );
+    final manualPin = setup['manual_pin']?.toString();
     String? actionError;
     try {
       setState(() {
@@ -1971,11 +2036,12 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
       final result = await api.action('pin_set', {
         'worker_id': workerId,
         'permissions': allowed,
+        if (manualPin != null && manualPin.isNotEmpty) 'pin': manualPin,
       });
       final oneTimePin = result['one_time_pin']?.toString() ?? '';
       final persisted =
           result['result'] is Map && (result['result'] as Map)['ok'] == true;
-      if (!persisted || !RegExp(r'^\d{4,6}$').hasMatch(oneTimePin)) {
+      if (!persisted || !RegExp(r'^\d{6}$').hasMatch(oneTimePin)) {
         throw StateError(
           t(
             'لم يصل تأكيد الحفظ والرمز معًا، لذلك لم أعرض PIN. تحقّق من حالة الرمز في القائمة قبل إعادة الإصدار لتجنب تغيير رمز محفوظ دون معرفة قيمته.',
@@ -1984,11 +2050,18 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
         );
       }
       if (!mounted) return;
+      final approvalOnly =
+          allowed['manager_discount_approval'] == true &&
+          allowed['cashier'] != true;
       await showDialog<void>(
         context: context,
         barrierDismissible: false,
         builder: (ctx) => AlertDialog(
-          title: Text(t('رمز الكاشير', 'Cashier PIN')),
+          title: Text(
+            approvalOnly
+                ? t('رمز اعتماد خصومات المدير', 'Manager discount approval PIN')
+                : t('رمز الكاشير', 'Cashier PIN'),
+          ),
           content: SelectableText(
             '$oneTimePin\n\n${t('يظهر هذا الرمز مرة واحدة. شاركه مع الموظف المعني فقط؛ عند فقده أصدر رمزًا بديلًا.', 'This code is shown once. Share it only with the assigned worker; issue a replacement if it is lost.')}',
             textAlign: TextAlign.center,
@@ -2230,15 +2303,8 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
             Wrap(
               spacing: 0,
               children: [
-                IconButton(
+                OutlinedButton.icon(
                   key: Key('worker-pin-${worker['worker_id']}'),
-                  tooltip:
-                      _pinFor(
-                            worker['worker_id']?.toString() ?? '',
-                          )?['is_active'] ==
-                          true
-                      ? t('إدارة رمز الكاشير', 'Manage cashier PIN')
-                      : t('إنشاء رمز كاشير', 'Create cashier PIN'),
                   onPressed: busy || !active
                       ? null
                       : () => _manageWorkerPin(worker),
@@ -2257,6 +2323,7 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                         ? Colors.green.shade800
                         : null,
                   ),
+                  label: Text(t('تعيين أو إعادة ضبط PIN', 'Set or reset PIN')),
                 ),
                 IconButton(
                   tooltip: t('تعديل', 'Edit'),

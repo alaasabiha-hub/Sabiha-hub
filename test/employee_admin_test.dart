@@ -96,7 +96,7 @@ class FakeEmployeeAdminGateway implements EmployeeAdminGateway {
       });
       return {
         'result': {'ok': true, 'worker_id': data['worker_id']},
-        'one_time_pin': '482731',
+        'one_time_pin': data['pin'] ?? '482731',
       };
     }
     if (action == 'invite') {
@@ -847,6 +847,7 @@ void main() {
     });
     await tester.pumpWidget(appFor(gateway));
     await tester.pumpAndSettle();
+    expect(find.text('Set or reset PIN'), findsOneWidget);
 
     await tester.tap(
       find.byKey(const Key('worker-pin-44444444-4444-4444-8444-444444444444')),
@@ -873,6 +874,10 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     await tester.pump(const Duration(milliseconds: 350));
 
+    expect(find.text('Manager discount approval PIN'), findsOneWidget);
+    expect(find.textContaining('482731'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
+
     final permissions =
         gateway.calls
                 .singleWhere((call) => call.action == 'pin_set')
@@ -881,6 +886,54 @@ void main() {
     expect(permissions['manager_discount_approval'], isTrue);
     expect(permissions['cashier'], isFalse);
     expect(permissions['booking_management'], isFalse);
+  });
+
+  testWidgets('owner can manually issue a six-digit approval PIN', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = FakeEmployeeAdminGateway();
+    gateway.records[0]['role'] = 'manager';
+    gateway.records[0]['permissions'] = {
+      'manager_discount_approval': true,
+      'cashier': false,
+      'booking_management': true,
+    };
+    gateway.operationalRecords.add({
+      'worker_id': '44444444-4444-4444-8444-444444444444',
+      'full_name': 'QA Manager',
+      'job_title': 'Discount approver',
+      'branch_id': '22222222-2222-4222-8222-222222222222',
+      'salary': 0,
+      'commission_percent': 0,
+      'is_active': true,
+      'is_test_fixture': true,
+      'linked_auth_user_id': '11111111-1111-4111-8111-111111111111',
+    });
+    await tester.pumpWidget(appFor(gateway));
+    await tester.pumpAndSettle();
+    await tester.tap(
+      find.byKey(const Key('worker-pin-44444444-4444-4444-8444-444444444444')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Set PIN manually'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextFormField).last, '654321');
+    await tester.tap(find.text('Save permissions and issue PIN'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+
+    final request = gateway.calls.singleWhere(
+      (call) => call.action == 'pin_set',
+    );
+    expect(request.data['pin'], '654321');
+    expect(find.text('Manager discount approval PIN'), findsOneWidget);
+    expect(find.textContaining('654321'), findsOneWidget);
+    expect(find.text('Copy'), findsOneWidget);
+    expect((request.data['permissions'] as Map)['cashier'], isFalse);
   });
 
   testWidgets('booking-management PIN is available only with employee grant', (
@@ -930,6 +983,63 @@ void main() {
     expect(permissions['cashier'], isTrue);
     expect(permissions['booking_management'], isTrue);
   });
+
+  testWidgets(
+    'booking-management PIN requires cashier and booking grants on linked profile',
+    (tester) async {
+      tester.view.physicalSize = const Size(900, 1600);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final gateway = FakeEmployeeAdminGateway();
+      gateway.records[0]['role'] = 'manager';
+      gateway.records[0]['permissions'] = {
+        'manager_discount_approval': true,
+        'booking_management': true,
+        'cashier': false,
+      };
+      gateway.operationalRecords.add({
+        'worker_id': '44444444-4444-4444-8444-444444444444',
+        'full_name': 'QA Manager',
+        'job_title': 'Discount approver',
+        'branch_id': '22222222-2222-4222-8222-222222222222',
+        'salary': 0,
+        'commission_percent': 0,
+        'is_active': true,
+        'is_test_fixture': true,
+        'linked_auth_user_id': '11111111-1111-4111-8111-111111111111',
+      });
+      await tester.pumpWidget(appFor(gateway));
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(
+          const Key('worker-pin-44444444-4444-4444-8444-444444444444'),
+        ),
+      );
+      await tester.pumpAndSettle();
+
+      final bookingPermissionTile = tester.widget<CheckboxListTile>(
+        find.widgetWithText(CheckboxListTile, 'Cashier booking management'),
+      );
+      expect(
+        bookingPermissionTile.onChanged,
+        isNull,
+        reason: 'The server requires cashier and booking grants together.',
+      );
+
+      await tester.tap(find.text('Save permissions and issue PIN'));
+      await tester.pump(const Duration(milliseconds: 350));
+      await tester.pump(const Duration(milliseconds: 350));
+      final permissions =
+          gateway.calls
+                  .singleWhere((call) => call.action == 'pin_set')
+                  .data['permissions']
+              as Map;
+      expect(permissions['manager_discount_approval'], isTrue);
+      expect(permissions['cashier'], isFalse);
+      expect(permissions['booking_management'], isFalse);
+    },
+  );
 
   testWidgets('booking-management PIN also requires linked branch access', (
     tester,
