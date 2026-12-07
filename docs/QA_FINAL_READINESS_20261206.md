@@ -263,6 +263,12 @@ paper job should be sent while the printer is unavailable.
   - iOS ZIP: `c1d710a6a7253003de3fb42977b8f6f39f9b98033661592dd006dc9117d0d0`
   - Owner/customer web ZIP: `826f2e8303bf4c51c144fc87a3270be847ff410499eefccb2cbf29af0261636e`
   - Web ZIP: `4986abf0e72e73b6769904be8c894f11c761450d073dd8ce1aca3c9a4d54d687`
+- Focused PIN/admin verification on the integration branch passed 26/26 tests:
+  PIN entry/keypad, employee administration, invite validation, branch-scoped
+  worker configuration, PIN reset/disable behavior, discount approval
+  permission separation, and all idle-lock choices including Never. These are
+  widget tests and do not replace authenticated hosted-UI or session-duration
+  verification.
 - The app builds are prepared for QA testing only, not signed for store or
   public distribution. Owner-controlled Android upload signing and Apple
   signing/provisioning remain required for installable distribution artifacts.
