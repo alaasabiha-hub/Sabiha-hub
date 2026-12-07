@@ -283,3 +283,37 @@ paper job should be sent while the printer is unavailable.
   is clean after the QA migration filename reconciliation; no production
   branch was changed. Release bundle files and local Firebase configuration
   were kept outside the Git checkout.
+
+## Follow-up — QA session and local loyalty bridge (2026-12-07)
+
+- Restored the local-only loyalty test bridge at `127.0.0.1:54391` with
+  `tools/qa_local_rest_bridge.py`. It runs in the existing isolated Supabase
+  Docker network and forwards only the two loyalty RPC paths to local
+  PostgREST. Host publishing is bound to loopback, request bodies/headers are
+  not logged, and all other paths/methods are rejected. Smoke checks returned
+  401/42501 for an unauthenticated protected RPC, 405 for GET, and 404 for a
+  non-allowlisted RPC. No session token, record, or payment was used.
+- Owner QA and customer QA browser sessions remained open concurrently for
+  more than 60 minutes without a visible logout or browser error. The owner
+  page was reloaded once and returned to the authenticated dashboard, still
+  showing the existing 70 EGP / two-payment summary. This does not cover the
+  manager, employee, or cashier sessions; the cashier remained at PIN.
+- The report export controls were exercised from the authenticated owner UI.
+  The downloaded sales summary PDF is a valid three-page PDF, and the Excel
+  workbook passed ZIP integrity validation. They are local user artifacts,
+  not checked into the repository.
+- The isolated owner-side cashier simulator accepted and removed the active
+  QA product priced at 35 EGP while its stock quantity was zero. The simulator
+  explicitly records no invoice, payment, stock movement, or commission; this
+  is only cart/UI evidence, not a completed checkout or a pass of the real
+  zero-stock sale case.
+- The remaining 13 acceptance skips are still not passes. The authenticated
+  local loyalty test cannot run until valid independent local owner/customer
+  sessions are available; the current browser has hosted-QA sessions and the
+  cashier PIN page, not local Auth sessions. No document fixtures were
+  fabricated. No real checkout, refund, or printer task was sent.
+- Current owner UI describes MFA as optional for ordinary employee/PIN/device
+  administration; that differs from an earlier handoff observation that the
+  approval control required recent MFA. No device/PIN/security setting was
+  changed in this follow-up. Confirm the exact policy in the final admin
+  acceptance session before release.
