@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 import { cashierTerminalContextFailure } from './terminal_context_failures.ts';
+import { validPinPermissions } from './permissions.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -13,21 +14,6 @@ const response = (status: number, body: Record<string, unknown>) => new Response
 });
 const uuid = (value: unknown): value is string => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-function validPinPermissions(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const permissions = value as Record<string, unknown>;
-  const booleanPermissions = ['cashier', 'booking_management', 'invoice_discount', 'discount_order', 'discount_line',
-    'refunds', 'cancel', 'price_edit', 'inventory', 'shift_close', 'manager_discount_approval',
-    'loyalty_redemption_approval'];
-  const numericCaps = ['max_discount_percent', 'max_discount_amount'];
-  return (permissions.cashier === true || permissions.manager_discount_approval === true ||
-    permissions.loyalty_redemption_approval === true) && Object.entries(permissions).every(([key, enabled]) => {
-    if (booleanPermissions.includes(key)) return typeof enabled === 'boolean' && (key === 'cashier' ? enabled : true);
-    if (numericCaps.includes(key)) return typeof enabled === 'number' && Number.isFinite(enabled) && enabled >= 0 &&
-      (key === 'max_discount_percent' ? enabled <= 100 : enabled <= 1_000_000);
-    return false;
-  });
-}
 function keyFrom(legacy: string, mapName: string): string {
   const raw = Deno.env.get(mapName);
   if (raw) {
@@ -82,7 +68,7 @@ Deno.serve(async (req: Request) => {
         const pin = newPin();
         const permissions = data.permissions && typeof data.permissions === 'object' ? data.permissions : { cashier: true };
         if (!validPinPermissions(permissions)) {
-          return response(400, { error: 'Choose supported employee permissions and valid discount limits.' });
+          return response(400, { error: 'Choose at least one valid PIN capability and valid discount limits. Discount approval does not require cashier sales access.' });
         }
         const { data: result, error: setError } = await admin.rpc('cashier_pin_owner_set_recoverable', {
           p_actor: actor, p_worker: data.worker_id, p_pin: pin, p_permissions: permissions,
