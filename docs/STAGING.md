@@ -3903,3 +3903,25 @@ screen offers sign-in with the email prefilled. The rebuilt QA-only web bundle
 was served locally on port 8771 and verified after reload; it was not uploaded.
 No new account, resend request, password login, printer job, or production
 change was made during this follow-up.
+
+## Manager approval PIN issuance — 2026-12-07
+
+- Traced the owner’s PIN setup attempt to two UI defects: the form closed before
+  the server request completed, hiding the validation error; and the post-dialog
+  handler then issued a second PIN, potentially rotating the saved verifier.
+  Issuance now runs once while the dialog stays open; an error remains visible
+  there, and a code is shown only after the server confirms persistence and
+  returns the six-digit one-time value.
+- QA Edge `cashier-pin` version 17 is active with JWT verification still on.
+  Validation failures now include safe error codes and log only the validation
+  category; PINs, request bodies, hashes and employee details are not logged.
+- Read-only QA verification found no PIN row for the QA Manager operational
+  worker after the failed attempt. No credential was issued or disclosed by
+  this repair. The refreshed QA-only owner bundle is served on `127.0.0.1:8777`;
+  its build contains the QA Supabase host only, with no production host or
+  embedded service-key value.
+- Focused Employee Admin tests: **21/21 passed**; focused Flutter analyzer,
+  `deno check`, and `git diff --check` passed. The real QA owner must press the
+  issue button and privately retain/copy the displayed one-time code. Actual PIN
+  issuance and manager discount approval with correct/wrong PIN remain pending
+  that owner handoff.

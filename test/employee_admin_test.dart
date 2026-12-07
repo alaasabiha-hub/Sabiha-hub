@@ -10,6 +10,7 @@ import 'package:sabiha_hub/employee_admin.dart';
 class FakeEmployeeAdminGateway implements EmployeeAdminGateway {
   final calls = <({String action, EmployeeMap data})>[];
   Completer<EmployeeMap>? inviteCompleter;
+  String? pinSetError;
   final records = <EmployeeMap>[
     {
       'user_id': '11111111-1111-4111-8111-111111111111',
@@ -88,6 +89,7 @@ class FakeEmployeeAdminGateway implements EmployeeAdminGateway {
       };
     }
     if (action == 'pin_set') {
+      if (pinSetError != null) throw StateError(pinSetError!);
       pinRecords.removeWhere((row) => row['worker_id'] == data['worker_id']);
       pinRecords.add({
         'worker_id': data['worker_id'],
@@ -779,6 +781,60 @@ void main() {
     expect(permissions['discount_order'], isTrue);
     expect(permissions['max_discount_percent'], 10);
     expect(permissions['max_discount_amount'], 25);
+  });
+
+  testWidgets('PIN issuance failure stays in the dialog with a clear reason', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(900, 1600);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final gateway = FakeEmployeeAdminGateway()
+      ..pinSetError =
+          'Choose supported employee permissions and valid discount limits.'
+      ..operationalRecords.add({
+        'worker_id': '44444444-4444-4444-8444-444444444444',
+        'full_name': 'QA Manager',
+        'job_title': 'Manager',
+        'branch_id': '22222222-2222-4222-8222-222222222222',
+        'salary': 0,
+        'commission_percent': 0,
+        'is_active': true,
+        'is_test_fixture': true,
+        'linked_auth_user_id': '11111111-1111-4111-8111-111111111111',
+      });
+    gateway.records[0]['role'] = 'manager';
+    gateway.records[0]['permissions'] = {
+      'cashier': false,
+      'manager_discount_approval': true,
+    };
+    await tester.pumpWidget(appFor(gateway));
+    await tester.pumpAndSettle();
+
+    await tester.tap(
+      find.byKey(const Key('worker-pin-44444444-4444-4444-8444-444444444444')),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Save permissions and issue PIN'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('PIN permissions and discount limits'), findsOneWidget);
+    expect(find.byKey(const Key('worker-pin-issue-error')), findsOneWidget);
+    expect(find.textContaining('482731'), findsNothing);
+    expect(gateway.pinRecords, isEmpty);
+
+    gateway.pinSetError = null;
+    await tester.tap(find.text('Save permissions and issue PIN'));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(find.textContaining('482731'), findsOneWidget);
+    expect(
+      gateway.calls.where((call) => call.action == 'pin_set'),
+      hasLength(2),
+      reason: 'One call per explicit attempt; the dialog does not issue twice.',
+    );
   });
 
   testWidgets(

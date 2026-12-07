@@ -465,6 +465,48 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
         'Activate the QA worker profile in Employee Management before issuing a PIN.',
       );
     }
+    if (message.contains('choose an operational worker')) {
+      return t(
+        'تعذر تحديد ملف العامل. لم يصدر PIN؛ أغلق النافذة وافتحها من سجل المدير نفسه.',
+        'The operational worker could not be identified. No PIN was issued; reopen the form from the manager row.',
+      );
+    }
+    if (message.contains('pin must contain exactly six digits')) {
+      return t(
+        'يجب أن يتكون PIN من ستة أرقام بالضبط.',
+        'The PIN must contain exactly six digits.',
+      );
+    }
+    if (message.contains('choose supported employee permissions')) {
+      return t(
+        'رفض الخادم صلاحيات PIN أو حدود الخصم. لم يصدر الرمز؛ راجع صلاحية اعتماد الخصومات والحدين ثم أعد المحاولة.',
+        'The server rejected the PIN permissions or discount limits. No code was issued; review discount approval and both limits, then retry.',
+      );
+    }
+    if (message.contains('invalid_permissions')) {
+      return t(
+        'رفض الخادم صلاحيات PIN أو حدود الخصم. لم يصدر الرمز؛ راجع الصلاحيات والحدود ثم أعد المحاولة.',
+        'The server rejected the PIN permissions or discount limits. No code was issued; review them and retry.',
+      );
+    }
+    if (message.contains('invalid_worker_id')) {
+      return t(
+        'لم يتعرف الخادم على ملف العامل. لم يصدر PIN؛ أعد فتح الإعداد من سجل المدير.',
+        'The server did not recognize this worker record. No PIN was issued; reopen PIN setup from the manager row.',
+      );
+    }
+    if (message.contains('invalid_pin_length')) {
+      return t(
+        'يجب أن يتكون PIN من ستة أرقام بالضبط.',
+        'The PIN must contain exactly six digits.',
+      );
+    }
+    if (message.contains('server did not confirm both the saved pin')) {
+      return t(
+        'لم يؤكد الخادم حفظ الرمز وقيمته معًا؛ لم يُعرض PIN. تحقق من حالة الرمز قبل أي إعادة إصدار.',
+        'The server did not confirm both the saved PIN and its value, so no code was shown. Check the PIN status before issuing another one.',
+      );
+    }
     if (message.contains('pin request could not be completed')) {
       return t(
         'تعذر إصدار PIN من خادم QA. لم يُعرض أو يُعتمد رمز جديد؛ أعد المحاولة بعد تحديث الصفحة، وإذا تكرر الخطأ راجع سجل الخدمة.',
@@ -1791,6 +1833,8 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
     var manualPinMode = false;
     var manualPinValue = '';
     String? manualPinError;
+    String? requestError;
+    var submitting = false;
     final setup = await showDialog<Map<String, dynamic>>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -1952,70 +1996,138 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
                         errorText: manualPinError,
                       ),
                     ),
+                  if (requestError != null)
+                    Padding(
+                      padding: const EdgeInsets.only(top: 8),
+                      child: Container(
+                        key: const Key('worker-pin-issue-error'),
+                        width: double.infinity,
+                        padding: const EdgeInsets.all(10),
+                        decoration: BoxDecoration(
+                          color: Colors.red.shade50,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          requestError!,
+                          style: TextStyle(color: Colors.red.shade900),
+                        ),
+                      ),
+                    ),
                 ],
               ),
             ),
           ),
           actions: [
             TextButton(
-              onPressed: () => Navigator.pop(ctx),
+              onPressed: submitting ? null : () => Navigator.pop(ctx),
               child: Text(t('إلغاء', 'Cancel')),
             ),
             FilledButton(
-              onPressed: () {
-                double? percent = double.tryParse(
-                  maxPercentValue.trim().replaceAll(',', '.'),
-                );
-                double? amount = double.tryParse(
-                  maxAmountValue.trim().replaceAll(',', '.'),
-                );
-                if (percent == null ||
-                    amount == null ||
-                    percent < 0 ||
-                    percent > 100 ||
-                    amount < 0) {
-                  return;
-                }
-                if (manualPinMode &&
-                    !RegExp(r'^\d{6}$').hasMatch(manualPinValue)) {
-                  update(() {
-                    manualPinError = t(
-                      'أدخل ستة أرقام بالضبط.',
-                      'Enter exactly six digits.',
-                    );
-                  });
-                  return;
-                }
-                Navigator.pop(ctx, {
-                  'permissions': {
-                    for (final key in const [
-                      'cashier',
-                      'booking_management',
-                      'invoice_discount',
-                      'discount_order',
-                      'refunds',
-                      'cancel',
-                      'price_edit',
-                      'manager_discount_approval',
-                      'loyalty_redemption_approval',
-                    ])
-                      key:
-                          selected.contains(key) &&
-                          (key != 'manager_discount_approval' ||
-                              profileAllowsManagerApproval) &&
-                          (key != 'loyalty_redemption_approval' ||
-                              profileAllowsLoyaltyApproval) &&
-                          (key != 'booking_management' ||
-                              profileAllowsPinBooking),
-                    'max_discount_percent': percent,
-                    'max_discount_amount': amount,
-                  },
-                  'manual_pin': manualPinMode ? manualPinValue : null,
-                });
-              },
-              child: Text(
-                t('حفظ الصلاحيات وإصدار PIN', 'Save permissions and issue PIN'),
-              ),
+              onPressed: submitting
+                  ? null
+                  : () async {
+                      double? percent = double.tryParse(
+                        maxPercentValue.trim().replaceAll(',', '.'),
+                      );
+                      double? amount = double.tryParse(
+                        maxAmountValue.trim().replaceAll(',', '.'),
+                      );
+                      if (percent == null ||
+                          amount == null ||
+                          percent < 0 ||
+                          percent > 100 ||
+                          amount < 0) {
+                        return;
+                      }
+                      if (manualPinMode &&
+                          !RegExp(r'^\d{6}$').hasMatch(manualPinValue)) {
+                        update(() {
+                          manualPinError = t(
+                            'أدخل ستة أرقام بالضبط.',
+                            'Enter exactly six digits.',
+                          );
+                        });
+                        return;
+                      }
+                      final allowed = <String, dynamic>{
+                        for (final key in const [
+                          'cashier',
+                          'booking_management',
+                          'invoice_discount',
+                          'discount_order',
+                          'refunds',
+                          'cancel',
+                          'price_edit',
+                          'manager_discount_approval',
+                          'loyalty_redemption_approval',
+                        ])
+                          key:
+                              selected.contains(key) &&
+                              (key != 'manager_discount_approval' ||
+                                  profileAllowsManagerApproval) &&
+                              (key != 'loyalty_redemption_approval' ||
+                                  profileAllowsLoyaltyApproval) &&
+                              (key != 'booking_management' ||
+                                  profileAllowsPinBooking),
+                        'max_discount_percent': percent,
+                        'max_discount_amount': amount,
+                      };
+                      final manualPin = manualPinMode ? manualPinValue : null;
+                      update(() {
+                        submitting = true;
+                        requestError = null;
+                      });
+                      if (mounted) {
+                        setState(() {
+                          busy = true;
+                          error = null;
+                          notice = null;
+                        });
+                      }
+                      try {
+                        final result = await api.action('pin_set', {
+                          'worker_id': workerId,
+                          'permissions': allowed,
+                          if (manualPin != null && manualPin.isNotEmpty)
+                            'pin': manualPin,
+                        });
+                        final oneTimePin =
+                            result['one_time_pin']?.toString() ?? '';
+                        final persisted =
+                            result['result'] is Map &&
+                            (result['result'] as Map)['ok'] == true;
+                        if (!persisted ||
+                            !RegExp(r'^\d{6}$').hasMatch(oneTimePin)) {
+                          throw StateError(
+                            'The server did not confirm both the saved PIN and its value.',
+                          );
+                        }
+                        if (!ctx.mounted) return;
+                        Navigator.pop(ctx, {
+                          'permissions': allowed,
+                          'one_time_pin': oneTimePin,
+                        });
+                      } catch (e) {
+                        if (ctx.mounted) {
+                          update(() => requestError = _friendlyError(e));
+                        }
+                      } finally {
+                        if (ctx.mounted) update(() => submitting = false);
+                        if (mounted) setState(() => busy = false);
+                      }
+                    },
+              child: submitting
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : Text(
+                      t(
+                        'حفظ الصلاحيات وإصدار PIN',
+                        'Save permissions and issue PIN',
+                      ),
+                    ),
             ),
           ],
         ),
@@ -2025,7 +2137,7 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
     final allowed = Map<String, dynamic>.from(
       (setup['permissions'] as Map?) ?? const {},
     );
-    final manualPin = setup['manual_pin']?.toString();
+    final oneTimePin = setup['one_time_pin']?.toString() ?? '';
     String? actionError;
     try {
       setState(() {
@@ -2033,19 +2145,14 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
         error = null;
         notice = null;
       });
-      final result = await api.action('pin_set', {
-        'worker_id': workerId,
-        'permissions': allowed,
-        if (manualPin != null && manualPin.isNotEmpty) 'pin': manualPin,
-      });
-      final oneTimePin = result['one_time_pin']?.toString() ?? '';
-      final persisted =
-          result['result'] is Map && (result['result'] as Map)['ok'] == true;
-      if (!persisted || !RegExp(r'^\d{6}$').hasMatch(oneTimePin)) {
+      // The PIN was issued and persisted before the permissions dialog closed.
+      // Never make a second request here: doing so rotated the PIN again and
+      // could leave the owner holding no code for the active hash.
+      if (!RegExp(r'^\d{6}$').hasMatch(oneTimePin)) {
         throw StateError(
           t(
-            'لم يصل تأكيد الحفظ والرمز معًا، لذلك لم أعرض PIN. تحقّق من حالة الرمز في القائمة قبل إعادة الإصدار لتجنب تغيير رمز محفوظ دون معرفة قيمته.',
-            'The server did not confirm both the saved PIN and its value, so no code was shown. Check the PIN status before issuing again to avoid replacing a saved code you have not seen.',
+            'لم يتوفر رمز إصدار مؤكد. لم يتم عرض PIN؛ أعد فتح النموذج وتحقق من حالة الرمز قبل إعادة الإصدار.',
+            'No confirmed one-time PIN was returned. No code was shown; reopen the form and check PIN status before issuing another.',
           ),
         );
       }

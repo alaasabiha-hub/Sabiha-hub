@@ -81,18 +81,23 @@ Deno.serve(async (req: Request) => {
       const { data: owner, error: ownerError } = await user.rpc('staff_admin_owner_check');
       if (ownerError || owner !== true) return response(403, { error: 'Active owner authorization required.' });
       if (action === 'set') {
-        if (!uuid(data.worker_id)) return response(400, { error: 'Choose an operational worker.' });
+        if (!uuid(data.worker_id)) {
+          console.warn('cashier-pin set rejected: invalid_worker_id');
+          return response(400, { error_code: 'invalid_worker_id', error: 'Choose an operational worker.' });
+        }
         // Manual PINs are accepted only when the owner explicitly chooses
         // manual setup in the authenticated owner screen. The database stores
         // only a salted verification hash; this value is returned once after
         // the write succeeds and is never logged or recoverably stored.
         const pin = typeof data.pin === 'string' ? data.pin : newPin();
         if (!/^\d{6}$/.test(pin)) {
-          return response(400, { error: 'PIN must contain exactly six digits.' });
+          console.warn('cashier-pin set rejected: invalid_pin_length');
+          return response(400, { error_code: 'invalid_pin_length', error: 'PIN must contain exactly six digits.' });
         }
         const permissions = data.permissions && typeof data.permissions === 'object' ? data.permissions : { cashier: true };
         if (!validPinPermissions(permissions)) {
-          return response(400, { error: 'Choose supported employee permissions and valid discount limits.' });
+          console.warn('cashier-pin set rejected: invalid_permissions');
+          return response(400, { error_code: 'invalid_permissions', error: 'Choose supported employee permissions and valid discount limits.' });
         }
         const { data: result, error: setError } = await admin.rpc('cashier_pin_owner_set_recoverable', {
           p_actor: actor, p_worker: data.worker_id, p_pin: pin, p_permissions: permissions,

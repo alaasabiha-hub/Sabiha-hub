@@ -4266,3 +4266,20 @@ project occurred.
   device was not re-paired, and authenticated role/device restart acceptance
   remains owner-gated. No print job, sale, collection, production change,
   ETA request, or live campaign occurred.
+
+## 2026-12-07 — Manager PIN issuance retry repair
+
+- Fixed Employee Management PIN issuance so the owner form remains visible on
+  server rejection, displays the server’s actionable validation error, and
+  sends only one issuance request per click. This prevents closing over a
+  failed request and prevents an accidental second PIN rotation after success.
+- Deployed `cashier-pin` v17 to isolated QA with JWT checks enabled and safe
+  validation-category diagnostics. No PIN or sensitive request content is
+  logged.
+- Confirmed by read-only QA query that the QA Manager worker has no PIN row
+  after the rejected attempt. Rebuilt and served QA owner UI on port 8777; the
+  compiled bundle passed QA-versus-production host checks.
+- Verification: Employee Admin Flutter suite **21/21 passed**; analyzer,
+  Deno type check, and whitespace checks clean. The owner’s one-time code
+  display, copy, and PIN acceptance test remain pending the owner’s private
+  submission; no code is to be entered in chat or captured by the agent.
