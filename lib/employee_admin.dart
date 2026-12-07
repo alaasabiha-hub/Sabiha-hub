@@ -408,6 +408,42 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
 
   String _friendlyError(Object error) {
     final message = error.toString().toLowerCase();
+    if (message.contains('manager discount approval requires')) {
+      return t(
+        'لا يمكن إصدار PIN اعتماد الخصم لهذا العامل: يجب ربطه بحساب موظف نشط، ومنحه صلاحية اعتماد الخصومات، وإتاحة الفرع له من لوحة المالك.',
+        'This worker cannot receive a discount-approval PIN. Link an active staff account, grant “Approve cashier discounts,” and allow access to this branch in Owner settings.',
+      );
+    }
+    if (message.contains('loyalty approval requires')) {
+      return t(
+        'لا يمكن إصدار PIN اعتماد الولاء لهذا العامل: يجب ربطه بحساب مدير نشط، ومنحه صلاحية اعتماد الولاء، وإتاحة الفرع له من لوحة المالك.',
+        'This worker cannot receive a loyalty-approval PIN. Link an active manager account, grant loyalty approval, and allow access to this branch in Owner settings.',
+      );
+    }
+    if (message.contains('no pin capability selected')) {
+      return t(
+        'حدد صلاحية واحدة على الأقل لهذا PIN قبل الإصدار.',
+        'Select at least one permission for this PIN before issuing it.',
+      );
+    }
+    if (message.contains('unsupported pin permission fields')) {
+      return t(
+        'رفض الخادم مجموعة الصلاحيات أو حدود الخصم. تحقق من الخيارات والحدود، ثم أعد المحاولة.',
+        'The server rejected the PIN permissions or discount limits. Review the selected options and limits, then retry.',
+      );
+    }
+    if (message.contains('pin is already assigned')) {
+      return t(
+        'هذا PIN مستخدم بالفعل في الفرع. أعد المحاولة لإصدار رمز مختلف.',
+        'This PIN is already in use in the branch. Retry to issue a different code.',
+      );
+    }
+    if (message.contains('pin request could not be completed')) {
+      return t(
+        'تعذر تأكيد نتيجة إصدار PIN من QA. لم يُعرض رمز؛ افحص حالة PIN قبل إعادة الإصدار.',
+        'QA could not confirm the PIN result. No code was shown; check PIN status before issuing a replacement.',
+      );
+    }
     if (message.contains('pending auth invitation already exists')) {
       return t(
         'توجد دعوة سابقة معلّقة ولم نرسل دعوة مكررة. راجع حسابات الموظفين أو أكمل الدعوة الموجودة قبل المحاولة مجددًا.',
@@ -1840,7 +1876,10 @@ class _EmployeeAdminScreenState extends State<EmployeeAdminScreen> {
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, update) => AlertDialog(
           title: Text(
-            t('صلاحيات PIN وحدود الخصم', 'PIN permissions and discount limits'),
+            t(
+              'PIN للموظف ${worker['full_name']} — الصلاحيات والحدود',
+              'PIN for ${worker['full_name']} — permissions and limits',
+            ),
           ),
           content: SizedBox(
             width: 420,

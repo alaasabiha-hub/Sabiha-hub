@@ -791,8 +791,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final gateway = FakeEmployeeAdminGateway()
-      ..pinSetError =
-          'Choose supported employee permissions and valid discount limits.'
+      ..pinSetError = 'Manager discount approval requires active linked staff permission and branch access.'
       ..operationalRecords.add({
         'worker_id': '44444444-4444-4444-8444-444444444444',
         'full_name': 'QA Manager',
@@ -819,8 +818,17 @@ void main() {
     await tester.tap(find.text('Save permissions and issue PIN'));
     await tester.pumpAndSettle();
 
-    expect(find.text('PIN permissions and discount limits'), findsOneWidget);
+    expect(
+      find.text('PIN for QA Manager — permissions and limits'),
+      findsOneWidget,
+    );
     expect(find.byKey(const Key('worker-pin-issue-error')), findsOneWidget);
+    expect(
+      find.textContaining(
+        'This worker cannot receive a discount-approval PIN.',
+      ),
+      findsOneWidget,
+    );
     expect(find.textContaining('482731'), findsNothing);
     expect(gateway.pinRecords, isEmpty);
 

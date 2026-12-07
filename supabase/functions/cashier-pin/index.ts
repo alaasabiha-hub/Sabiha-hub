@@ -1,5 +1,6 @@
 import { createClient } from 'npm:@supabase/supabase-js@2.57.4';
 import { cashierTerminalContextFailure } from './terminal_context_failures.ts';
+import { canonicalPinPermissions, validPinPermissions } from './permissions.ts';
 
 const cors = {
   'Access-Control-Allow-Origin': '*',
@@ -13,24 +14,6 @@ const response = (status: number, body: Record<string, unknown>) => new Response
 });
 const uuid = (value: unknown): value is string => typeof value === 'string' &&
   /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(value);
-function validPinPermissions(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  const permissions = value as Record<string, unknown>;
-  const booleanPermissions = ['cashier', 'booking_management', 'invoice_discount', 'discount_order', 'discount_line',
-    'refunds', 'cancel', 'price_edit', 'inventory', 'shift_close', 'manager_discount_approval',
-    'loyalty_redemption_approval'];
-  const numericCaps = ['max_discount_percent', 'max_discount_amount'];
-  return (permissions.cashier === true || permissions.manager_discount_approval === true ||
-    permissions.loyalty_redemption_approval === true) && Object.entries(permissions).every(([key, enabled]) => {
-    // A manager-approval PIN is deliberately allowed without cashier/sales
-    // access. The outer predicate requires at least one permitted capability;
-    // each explicitly supplied flag is then validated only for its type.
-    if (booleanPermissions.includes(key)) return typeof enabled === 'boolean';
-    if (numericCaps.includes(key)) return typeof enabled === 'number' && Number.isFinite(enabled) && enabled >= 0 &&
-      (key === 'max_discount_percent' ? enabled <= 100 : enabled <= 1_000_000);
-    return false;
-  });
-}
 function keyFrom(legacy: string, mapName: string): string {
   const raw = Deno.env.get(mapName);
   if (raw) {
@@ -99,8 +82,12 @@ Deno.serve(async (req: Request) => {
           console.warn('cashier-pin set rejected: invalid_permissions');
           return response(400, { error_code: 'invalid_permissions', error: 'Choose supported employee permissions and valid discount limits.' });
         }
+        // Store only capabilities the owner explicitly granted. This keeps an
+        // approval-only PIN separate from cashier access while preserving the
+        // selected discount limits for server-side enforcement.
+        const pinPermissions = canonicalPinPermissions(permissions);
         const { data: result, error: setError } = await admin.rpc('cashier_pin_owner_set_recoverable', {
-          p_actor: actor, p_worker: data.worker_id, p_pin: pin, p_permissions: permissions,
+          p_actor: actor, p_worker: data.worker_id, p_pin: pin, p_permissions: pinPermissions,
         });
         if (setError) throw setError;
         return response(200, { result, one_time_pin: pin, notice: 'The PIN is stored as a salted verification hash and shown once. Reset it to issue a replacement.' });
@@ -242,6 +229,24 @@ Deno.serve(async (req: Request) => {
     console.error('cashier-pin request failed', code || 'unclassified');
     if (code === '22023' && message.includes('Active operational worker required')) {
       return response(409, { error: 'Activate the QA worker profile before issuing a cashier PIN.' });
+    }
+    if (code === '22023' && message.includes('Manager discount approval requires')) {
+      return response(409, { error: 'This worker needs an active linked staff profile with discount-approval permission and access to this branch before receiving an approval PIN.' });
+    }
+    if (code === '22023' && message.includes('Loyalty approval requires')) {
+      return response(409, { error: 'This worker needs an active linked manager profile with loyalty-approval permission and access to this branch before receiving an approval PIN.' });
+    }
+    if (code === '22023' && message.includes('No PIN capability selected')) {
+      return response(400, { error: 'Select at least one PIN permission before issuing it.' });
+    }
+    if (code === '22023' && message.includes('Unsupported PIN permission fields')) {
+      return response(400, { error: 'The PIN permission fields or discount limits are invalid.' });
+    }
+    if (code === '22023' && message.includes('Unsupported PIN permission set')) {
+      return response(409, { error: 'The linked manager approval permission or branch assignment failed server validation. No PIN was saved; verify the selected worker profile and branch access.' });
+    }
+    if (code === '23505' && message.includes('PIN is already assigned')) {
+      return response(409, { error: 'This PIN is already assigned in the branch. Retry to generate a different code; no PIN was saved.' });
     }
     if (code === '42501' || message.includes('Active owner authorization required')) {
       return response(403, { error: 'An active QA owner session is required.' });
