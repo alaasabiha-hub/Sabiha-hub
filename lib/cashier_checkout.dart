@@ -793,8 +793,8 @@ class _CashierCheckoutPanelState extends State<CashierCheckoutPanel> {
       }
       if (message.contains('assign an active service worker')) {
         return t(
-          'لا يمكن إصدار الفاتورة: عيّن عاملًا نشطًا له إعداد عمولة معتمد لكل خدمة. لا يلزم العامل للمنتجات.',
-          'Invoice cannot be issued: assign an active worker with an approved commission setup to every service. Products do not require a worker.',
+          'تم فصل تعيين العامل عن الفاتورة. يمكن إصدارها الآن؛ عيّن عاملًا مؤهلًا قبل بدء الخدمة لاحتساب العمولة وتسجيل التنفيذ.',
+          'Worker assignment is separate from invoice issuance. The invoice can be issued now; assign an eligible worker before service starts to record fulfillment and calculate commission.',
         );
       }
       if (message.contains('cashier permission required') ||

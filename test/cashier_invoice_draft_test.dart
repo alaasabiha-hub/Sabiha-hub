@@ -1089,7 +1089,7 @@ void main() {
     },
   );
 
-  test('a ready reviewed quote can be issued while it is still a draft', () {
+  test('a ready reviewed quote can be issued without worker assignment', () {
     expect(
       reviewedCashierQuoteReadyToIssue({
         'kind': 'cashier_cart_reviewed_quote_v2',
@@ -1171,7 +1171,7 @@ void main() {
           'terms_immutable': true,
         },
       }),
-      isFalse,
+      isTrue,
     );
   });
 
@@ -2068,10 +2068,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('unassigned service displays the exact worker blocker', (
+  testWidgets('unassigned service remains payable without customer or car', (
     tester,
   ) async {
-    final g = Gateway();
+    final g = Gateway()..issueReady = true;
     await mount(tester, g, 'en', 390, useTouchTabs: true);
     await tester.tap(find.byKey(ValueKey('pos_item_$service')));
     await tester.pumpAndSettle();
@@ -2079,11 +2079,17 @@ void main() {
     await tester.pumpAndSettle();
     await showTouchTicket(tester);
     await save(tester, 'Save request / price after review is complete');
+    expect(find.text('Assign worker (optional)'), findsOneWidget);
+    expect((g.saves.single['p_items'] as List).single['staff_ids'], isEmpty);
     await tester.tap(find.text('Payment').last);
     await tester.pumpAndSettle();
     expect(
-      find.textContaining('Assign an active eligible worker to each service'),
+      find.byKey(const ValueKey('cashier_checkout_panel')),
       findsOneWidget,
+    );
+    expect(
+      find.textContaining('Assign an active eligible worker to each service'),
+      findsNothing,
     );
     expect(find.textContaining('VAT'), findsNothing);
     expect(tester.takeException(), isNull);
@@ -2615,7 +2621,7 @@ void main() {
           await tester.pumpAndSettle();
           final workerButton = find.widgetWithText(
             OutlinedButton,
-            lang == 'ar' ? 'تعيين عامل للخدمة *' : 'Assign service worker *',
+            lang == 'ar' ? 'تعيين عامل (اختياري)' : 'Assign worker (optional)',
           );
           await tester.ensureVisible(workerButton);
           await tester.tap(workerButton);

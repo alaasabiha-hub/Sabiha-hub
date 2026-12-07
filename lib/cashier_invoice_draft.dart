@@ -145,8 +145,7 @@ bool reviewedCashierQuoteReadyToIssue(Map<String, dynamic>? quote) {
   if (quote?['kind'] != 'cashier_fleet_reviewed_quote_v1' ||
       quote?['eta_submission_enabled'] != false ||
       quote?['contract_tax_override'] != false ||
-      quote?['vehicle_pricing_ready'] != true ||
-      quote?['staff_configuration_complete'] != true) {
+      quote?['vehicle_pricing_ready'] != true) {
     return false;
   }
   final fleet = quote?['fleet_contract_snapshot'];
@@ -1091,15 +1090,6 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       return t(
         'توجد بنود بلا تصنيف ضريبي راجعه المالك. راجع تصنيف البنود؛ الاتصال بـETA وحده لا يحدد المعالجة الضريبية.',
         'Some items lack owner-reviewed tax classifications. Review item treatment; ETA connectivity alone does not determine tax treatment.',
-      );
-    }
-    if (quote?['staff_configuration_complete'] != true &&
-        (quote?['lines'] as List? ?? const []).any(
-          (line) => line is Map && line['item_type'] == 'service',
-        )) {
-      return t(
-        'عيّن عاملًا نشطًا ومؤهلًا لكل خدمة من زر «اختيار موظفي البند»، ثم احفظ الطلب وأعد مراجعة السعر. المنتجات لا تحتاج إلى تعيين عامل.',
-        'Assign an active eligible worker to each service with “Choose line workers,” then save and refresh the quote. Products do not require worker assignment.',
       );
     }
     if (quote?['inventory_policy'] == 'block' &&
@@ -3884,10 +3874,10 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
                                 child: Text(
                                   t(
                                     (entry.value['staff_ids'] as List).isEmpty
-                                        ? 'تعيين عامل للخدمة *'
+                                        ? 'تعيين عامل (اختياري)'
                                         : 'تغيير عامل الخدمة',
                                     (entry.value['staff_ids'] as List).isEmpty
-                                        ? 'Assign service worker *'
+                                        ? 'Assign worker (optional)'
                                         : 'Change service worker',
                                   ),
                                 ),
