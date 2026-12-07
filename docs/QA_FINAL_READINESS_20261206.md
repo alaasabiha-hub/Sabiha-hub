@@ -255,9 +255,13 @@ paper job should be sent while the printer is unavailable.
   minimum SDK 24 and target SDK 36. The iOS `.app` has no code signature.
 - A QA-only handoff bundle was created under
   `/tmp/sabiha-qa-release-build-20261207/build/qa-distribution-20261207/`:
-  unsigned Android APK, unsigned iOS `.app` ZIP, and QA web build ZIP. SHA-256:
+  unsigned Android APK, unsigned iOS `.app` ZIP, dedicated cashier web ZIP,
+  and general owner/customer web ZIP. The owner/customer web server at
+  `http://127.0.0.1:8776/` returned HTTP 200, but browser-control became
+  unavailable before visual confirmation of its sign-in page. SHA-256:
   - Android APK: `b13dbfd214a3e856ed7f3be40abe767a34477aea809de549595a3885815fbe65`
   - iOS ZIP: `c1d710a6a7253003de3fb42977b8f6f39f9b98033661592dd006dc9117d0d0`
+  - Owner/customer web ZIP: `826f2e8303bf4c51c144fc87a3270be847ff410499eefccb2cbf29af0261636e`
   - Web ZIP: `4986abf0e72e73b6769904be8c894f11c761450d073dd8ce1aca3c9a4d54d687`
 - The app builds are prepared for QA testing only, not signed for store or
   public distribution. Owner-controlled Android upload signing and Apple
