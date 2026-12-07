@@ -20,6 +20,7 @@ import 'cashier_customer_binding.dart';
 import 'cashier_fleet_draft_binding.dart';
 import 'cashier_branding.dart';
 import 'cashier_pin_entry.dart';
+import 'cashier_pin_keypad.dart';
 import 'cashier_checkout.dart';
 import 'cashier_shifts.dart';
 import 'service_work.dart';
@@ -180,7 +181,6 @@ bool cashierCatalogRealtimeRefreshAllowed({
     now.difference(lastRefresh) >= cashierCatalogRealtimeRefreshMinimumInterval;
 
 abstract class CashierManagerApprovalGateway {
-  Future<List<Map<String, dynamic>>> discountApprovers(String branch);
   Future<Map<String, dynamic>> requestDiscountApproval(
     Map<String, dynamic> data,
   );
@@ -291,22 +291,6 @@ class SupabaseCashierCartGateway
       },
     );
     return events.stream;
-  }
-
-  @override
-  Future<List<Map<String, dynamic>>> discountApprovers(String branch) async {
-    if (!current) throw StateError('Unavailable cashier session');
-    final value = await client.rpc(
-      'cashier_pin_discount_approval_roster',
-      params: {'p_branch': branch},
-    );
-    if (!current || value is! List) {
-      throw StateError('Manager list unavailable');
-    }
-    return value
-        .whereType<Map>()
-        .map((row) => Map<String, dynamic>.from(row))
-        .toList();
   }
 
   @override
@@ -477,14 +461,12 @@ class CashierInvoiceDraftScreen extends StatefulWidget {
 class _CashierManagerDiscountApprovalDialog extends StatefulWidget {
   const _CashierManagerDiscountApprovalDialog({
     required this.gateway,
-    required this.managers,
     required this.request,
     required this.branch,
     required this.arabic,
     required this.onApproved,
   });
   final CashierManagerApprovalGateway gateway;
-  final List<Map<String, dynamic>> managers;
   final Map<String, dynamic> request;
   final String branch;
   final bool arabic;
@@ -497,46 +479,98 @@ class _CashierManagerDiscountApprovalDialog extends StatefulWidget {
 
 class _CashierManagerDiscountApprovalDialogState
     extends State<_CashierManagerDiscountApprovalDialog> {
-  final pin = TextEditingController();
-  late String managerId = '${widget.managers.first['worker_id']}';
+  String pin = '';
   String dialogError = '';
   bool dialogBusy = false;
+  Timer? _autoSubmitTimer;
+  final FocusNode _pinFocus = FocusNode(
+    debugLabel: 'manager discount approval PIN',
+  );
 
   String t(String arabic, String english) => widget.arabic ? arabic : english;
 
   void enterPinDigit(String digit) {
-    if (dialogBusy || pin.text.length >= 6) return;
-    final next = '${pin.text}$digit';
-    pin.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
-    setState(() {});
+    if (dialogBusy || pin.length >= 6) return;
+    final next = '$pin$digit';
+    setState(() => pin = next);
+    if (next.length == 6) {
+      _autoSubmitTimer?.cancel();
+      _autoSubmitTimer = Timer(
+        const Duration(milliseconds: 300),
+        () => unawaited(submit()),
+      );
+    }
   }
 
   void removePinDigit() {
-    if (dialogBusy || pin.text.isEmpty) return;
-    final next = pin.text.substring(0, pin.text.length - 1);
-    pin.value = TextEditingValue(
-      text: next,
-      selection: TextSelection.collapsed(offset: next.length),
-    );
-    setState(() {});
+    if (dialogBusy || pin.isEmpty) return;
+    setState(() => pin = pin.substring(0, pin.length - 1));
+  }
+
+  KeyEventResult handlePinKey(FocusNode node, KeyEvent event) {
+    if (event is! KeyDownEvent || dialogBusy) return KeyEventResult.ignored;
+    final digits = <LogicalKeyboardKey, String>{
+      LogicalKeyboardKey.digit0: '0',
+      LogicalKeyboardKey.digit1: '1',
+      LogicalKeyboardKey.digit2: '2',
+      LogicalKeyboardKey.digit3: '3',
+      LogicalKeyboardKey.digit4: '4',
+      LogicalKeyboardKey.digit5: '5',
+      LogicalKeyboardKey.digit6: '6',
+      LogicalKeyboardKey.digit7: '7',
+      LogicalKeyboardKey.digit8: '8',
+      LogicalKeyboardKey.digit9: '9',
+      LogicalKeyboardKey.numpad0: '0',
+      LogicalKeyboardKey.numpad1: '1',
+      LogicalKeyboardKey.numpad2: '2',
+      LogicalKeyboardKey.numpad3: '3',
+      LogicalKeyboardKey.numpad4: '4',
+      LogicalKeyboardKey.numpad5: '5',
+      LogicalKeyboardKey.numpad6: '6',
+      LogicalKeyboardKey.numpad7: '7',
+      LogicalKeyboardKey.numpad8: '8',
+      LogicalKeyboardKey.numpad9: '9',
+    };
+    final digit = digits[event.logicalKey];
+    if (digit != null) {
+      enterPinDigit(digit);
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.backspace) {
+      removePinDigit();
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.escape) {
+      setState(() => pin = '');
+      return KeyEventResult.handled;
+    }
+    if (event.logicalKey == LogicalKeyboardKey.enter ||
+        event.logicalKey == LogicalKeyboardKey.numpadEnter) {
+      if (pin.length == 6) {
+        _autoSubmitTimer?.cancel();
+        unawaited(submit());
+      }
+      return KeyEventResult.handled;
+    }
+    return KeyEventResult.ignored;
   }
 
   @override
   void dispose() {
-    pin.clear();
-    pin.dispose();
+    _autoSubmitTimer?.cancel();
+    pin = '';
+    _pinFocus.dispose();
     super.dispose();
   }
 
   Future<void> submit() async {
-    if (pin.text.length < 4) {
+    _autoSubmitTimer?.cancel();
+    if (dialogBusy) return;
+    if (pin.length != 6) {
       setState(
         () => dialogError = t(
-          'أدخل رمز PIN من 4 إلى 6 أرقام.',
-          'Enter a 4 to 6 digit PIN.',
+          'أدخل رمز المدير المكوّن من ٦ أرقام.',
+          'Enter the six-digit manager PIN.',
         ),
       );
       return;
@@ -556,157 +590,115 @@ class _CashierManagerDiscountApprovalDialogState
         'discount_mode': request['p_discount_mode'],
         'discount_value': num.tryParse('${request['p_discount_value']}') ?? 0,
         'reason': request['p_discount_reason'],
-        'manager_worker_id': managerId,
-        'pin': pin.text,
+        'pin': pin,
       });
       final token = approved['approval_token'];
       if (token is! String || token.length < 40) {
         throw StateError('Invalid approval receipt.');
       }
-      pin.clear();
+      pin = '';
       if (mounted) widget.onApproved(token);
     } catch (_) {
-      pin.clear();
       if (!mounted) return;
       setState(() {
+        pin = '';
         dialogBusy = false;
         dialogError = t(
-          'تعذر اعتماد الخصم. تحقق من صلاحية المدير والرمز وحالة الطلب.',
-          'Unable to approve the discount. Check the manager permission, PIN and order status.',
+          'لم يتم التحقق من رمز موافقة المدير أو تعذرت مطابقة الطلب. تحقق من الرمز والفرع والخصم ثم أعد المحاولة.',
+          'Manager PIN verification or order matching failed. Check the PIN, branch and discount, then retry.',
         );
       });
     }
   }
 
   @override
-  Widget build(BuildContext context) => AlertDialog(
-    title: Text(t('موافقة المدير', 'Manager approval')),
-    content: SizedBox(
-      width: 420,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        children: [
-          Text(
-            t(
-              'اختر المدير ليُدخل رمز PIN بنفسه.',
-              'Select the manager so they can enter their own PIN.',
-            ),
-          ),
-          const SizedBox(height: 12),
-          DropdownButtonFormField<String>(
-            key: const ValueKey('cashier_manager_approval_worker'),
-            initialValue: managerId,
-            items: widget.managers
-                .map(
-                  (manager) => DropdownMenuItem<String>(
-                    value: '${manager['worker_id']}',
-                    child: Text('${manager['full_name'] ?? ''}'),
-                  ),
-                )
-                .toList(),
-            onChanged: dialogBusy
-                ? null
-                : (value) => setState(() => managerId = value ?? managerId),
-            decoration: InputDecoration(labelText: t('المدير', 'Manager')),
-          ),
-          const SizedBox(height: 8),
-          TextField(
-            key: const ValueKey('cashier_manager_approval_pin'),
-            controller: pin,
-            enabled: !dialogBusy,
-            autofocus: true,
-            obscureText: true,
-            maxLength: 6,
-            keyboardType: TextInputType.number,
-            textInputAction: TextInputAction.done,
-            inputFormatters: [FilteringTextInputFormatter.digitsOnly],
-            onSubmitted: (_) {
-              if (!dialogBusy) unawaited(submit());
-            },
-            decoration: InputDecoration(
-              labelText: t('رمز PIN للمدير', 'Manager PIN'),
-            ),
-          ),
-          const SizedBox(height: 8),
-          Wrap(
-            alignment: WrapAlignment.center,
-            spacing: 6,
-            runSpacing: 6,
+  Widget build(BuildContext context) => Dialog(
+    key: const ValueKey('cashier_manager_approval_dialog'),
+    backgroundColor: const Color(0xff071a36),
+    insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+    child: Focus(
+      focusNode: _pinFocus,
+      autofocus: true,
+      onKeyEvent: handlePinKey,
+      child: ConstrainedBox(
+        constraints: const BoxConstraints(maxWidth: 410),
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(22, 18, 22, 16),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              for (final digit in const [
-                '1',
-                '2',
-                '3',
-                '4',
-                '5',
-                '6',
-                '7',
-                '8',
-                '9',
-              ])
-                OutlinedButton(
-                  key: ValueKey('cashier_manager_pin_digit_$digit'),
-                  onPressed: dialogBusy ? null : () => enterPinDigit(digit),
-                  style: OutlinedButton.styleFrom(
-                    minimumSize: const Size(72, 42),
-                    padding: EdgeInsets.zero,
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      t('موافقة المدير', 'Manager approval'),
+                      key: const ValueKey('cashier_manager_approval_title'),
+                      textAlign: TextAlign.center,
+                      style: const TextStyle(
+                        color: Colors.white,
+                        fontSize: 20,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
                   ),
-                  child: Text(digit),
-                ),
-              OutlinedButton(
-                key: const ValueKey('cashier_manager_pin_clear_digit'),
-                onPressed: dialogBusy ? null : removePinDigit,
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(72, 42),
-                  padding: EdgeInsets.zero,
-                ),
-                child: const Icon(Icons.backspace_outlined, size: 19),
+                  IconButton(
+                    key: const ValueKey('cashier_manager_approval_close'),
+                    onPressed: dialogBusy ? null : () => Navigator.pop(context),
+                    icon: const Icon(Icons.close, color: Colors.white70),
+                    tooltip: t('إلغاء', 'Cancel'),
+                  ),
+                ],
               ),
-              OutlinedButton(
-                key: const ValueKey('cashier_manager_pin_digit_0'),
-                onPressed: dialogBusy ? null : () => enterPinDigit('0'),
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(72, 42),
-                  padding: EdgeInsets.zero,
-                ),
-                child: const Text('0'),
+              const SizedBox(height: 10),
+              const CashierBrandLogo(width: 150, height: 82, padding: 4),
+              const SizedBox(height: 12),
+              Text(
+                t('أدخل PIN المدير · ٦ أرقام', 'Enter manager PIN · 6 digits'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(color: Colors.white70),
               ),
-              OutlinedButton(
-                key: const ValueKey('cashier_manager_pin_clear'),
-                onPressed: dialogBusy
-                    ? null
-                    : () {
-                        pin.clear();
-                        setState(() {});
-                      },
-                style: OutlinedButton.styleFrom(
-                  minimumSize: const Size(72, 42),
-                  padding: EdgeInsets.zero,
+              const SizedBox(height: 14),
+              Text(
+                '● ' * pin.length + '○ ' * (6 - pin.length),
+                key: const ValueKey('cashier_manager_approval_pin_length'),
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  color: Colors.white,
+                  fontSize: 25,
+                  letterSpacing: 3,
                 ),
-                child: Text(t('مسح', 'Clear')),
               ),
+              const SizedBox(height: 14),
+              CashierPinKeypad(
+                keyPrefix: 'cashier_manager_pin_key_',
+                busy: dialogBusy,
+                pinLength: pin.length,
+                compact: true,
+                clearLabel: t('مسح', 'Clear'),
+                onDigit: enterPinDigit,
+                onClear: () => setState(() => pin = ''),
+                onBackspace: removePinDigit,
+              ),
+              if (dialogBusy)
+                const Padding(
+                  padding: EdgeInsets.only(top: 14),
+                  child: CircularProgressIndicator(color: Color(0xffd4b35b)),
+                ),
+              if (dialogError.isNotEmpty)
+                Padding(
+                  padding: const EdgeInsets.only(top: 10),
+                  child: Text(
+                    dialogError,
+                    key: const ValueKey('cashier_manager_approval_error'),
+                    textAlign: TextAlign.center,
+                    style: const TextStyle(color: Color(0xffffb4ab)),
+                  ),
+                ),
             ],
           ),
-          if (dialogError.isNotEmpty)
-            Text(
-              dialogError,
-              style: TextStyle(color: Theme.of(context).colorScheme.error),
-            ),
-        ],
+        ),
       ),
     ),
-    actions: [
-      TextButton(
-        onPressed: dialogBusy ? null : () => Navigator.pop(context),
-        child: Text(t('إلغاء', 'Cancel')),
-      ),
-      FilledButton(
-        key: const ValueKey('cashier_manager_approval_submit'),
-        onPressed: dialogBusy ? null : submit,
-        child: Text(t('اعتماد الخصم', 'Approve discount')),
-      ),
-    ],
   );
 }
 
@@ -2416,22 +2408,12 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
     final gateway = widget.gateway;
     if (gateway is! CashierManagerApprovalGateway) return null;
     final approvalGateway = gateway as CashierManagerApprovalGateway;
-    final managers = await approvalGateway.discountApprovers(widget.branch);
-    if (!mounted || !active || managers.isEmpty) {
-      showPosNotice(
-        t(
-          'لا يوجد مدير مفعّل لاعتماد الخصم.',
-          'No manager is enabled to approve discounts.',
-        ),
-      );
-      return null;
-    }
+    if (!mounted || !active) return null;
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
       builder: (dialogContext) => _CashierManagerDiscountApprovalDialog(
         gateway: approvalGateway,
-        managers: managers,
         request: request,
         branch: widget.branch,
         arabic: ar,

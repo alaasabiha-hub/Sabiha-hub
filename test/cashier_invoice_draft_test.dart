@@ -48,15 +48,12 @@ class Gateway implements CashierCartGateway, CashierManagerApprovalGateway {
   @override
   bool get current => live;
   @override
-  Future<List<Map<String, dynamic>>> discountApprovers(String branch) async => [
-    {'worker_id': manager, 'full_name': 'QA Manager'},
-  ];
   @override
   Future<Map<String, dynamic>> requestDiscountApproval(
     Map<String, dynamic> data,
   ) async {
     managerApprovalRequests.add(Map<String, dynamic>.from(data));
-    if (data['pin'] != '2468') {
+    if (data['pin'] != '024681') {
       throw StateError('Manager PIN could not be verified.');
     }
     return {
@@ -2863,43 +2860,49 @@ void main() {
         reason: 'calls: ${g.calls}; saves: ${g.saves}',
       );
       expect(g.managerApprovalRequests, isEmpty);
-      for (final digit in ['1', '1', '1', '1']) {
+      expect(find.text('Manager approval'), findsOneWidget);
+      expect(
+        find.byKey(const ValueKey('cashier-approved-brand-logo')),
+        findsNWidgets(2),
+      );
+      expect(
+        find.byKey(const ValueKey('cashier_manager_approval_worker')),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('cashier_manager_approval_pin')),
+        findsNothing,
+      );
+      for (final digit in ['1', '1', '1', '1', '1', '1']) {
         await tester.tap(
-          find.byKey(ValueKey('cashier_manager_pin_digit_$digit')),
+          find.byKey(ValueKey('cashier_manager_pin_key_$digit')),
         );
       }
-      expect(
-        tester
-            .widget<TextField>(
-              find.byKey(const ValueKey('cashier_manager_approval_pin')),
-            )
-            .controller!
-            .text,
-        '1111',
-      );
-      await tester.tap(
-        find.byKey(const ValueKey('cashier_manager_approval_submit')),
-      );
-      await tester.pump();
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       expect(
-        find.text(
-          'Unable to approve the discount. Check the manager permission, PIN and order status.',
-        ),
+        find.byKey(const ValueKey('cashier_manager_approval_error')),
         findsOneWidget,
       );
       expect(g.saves, hasLength(1));
       expect(
-        g.managerApprovalRequests.single['manager_worker_id'],
-        Gateway.manager,
+        g.managerApprovalRequests.single.containsKey('manager_worker_id'),
+        isFalse,
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('cashier_manager_approval_pin')),
-        '2468',
-      );
-      await tester.testTextInput.receiveAction(TextInputAction.done);
-      await tester.pump();
+      expect(g.managerApprovalRequests.single['pin'], '111111');
+      final correctPinKeys = <LogicalKeyboardKey>[
+        LogicalKeyboardKey.digit0,
+        LogicalKeyboardKey.digit2,
+        LogicalKeyboardKey.digit4,
+        LogicalKeyboardKey.digit6,
+        LogicalKeyboardKey.digit8,
+        LogicalKeyboardKey.digit1,
+      ];
+      for (final key in correctPinKeys) {
+        await tester.sendKeyEvent(key);
+      }
+      await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+      await tester.pump(const Duration(milliseconds: 350));
       await tester.pump(const Duration(seconds: 1));
       await tester.pump();
       expect(
@@ -2909,6 +2912,7 @@ void main() {
             'approval requests: ${g.managerApprovalRequests}; saves: ${g.saves}',
       );
       expect(g.saves, hasLength(2));
+      expect(g.managerApprovalRequests.last['pin'], '024681');
       expect(g.saves.last['p_manager_approval_token'], 'a' * 48);
       expect(
         g.managerApprovalRequests.last['draft_id'],

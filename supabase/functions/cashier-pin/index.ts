@@ -112,7 +112,7 @@ Deno.serve(async (req: Request) => {
       if (cashierSession.length < 40 || cashierSession.length > 200) {
         return response(401, { error: 'The active cashier PIN session is required.' });
       }
-      if (!uuid(data.branch_id) || !uuid(data.draft_id) || !uuid(data.manager_worker_id) ||
+      if (!uuid(data.branch_id) || !uuid(data.draft_id) ||
           !Number.isInteger(data.draft_version) || (data.draft_version as number) < 1 ||
           !Array.isArray(data.items) || !['fixed', 'percentage'].includes(String(data.discount_mode)) ||
           typeof data.discount_value !== 'number' || !Number.isFinite(data.discount_value) ||
@@ -122,10 +122,9 @@ Deno.serve(async (req: Request) => {
         return response(400, { error: 'Complete the manager approval details.' });
       }
       const approvalToken = randomToken();
-      const { data: approved, error: approvalError } = await admin.rpc('cashier_pin_issue_discount_approval', {
+      const { data: approved, error: approvalError } = await admin.rpc('cashier_pin_issue_discount_approval_by_pin', {
         p_actor: actor,
         p_cashier_session_token: cashierSession,
-        p_manager_worker: data.manager_worker_id,
         p_manager_pin: data.pin,
         p_branch: data.branch_id,
         p_draft: data.draft_id,

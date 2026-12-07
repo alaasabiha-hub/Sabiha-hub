@@ -10,6 +10,7 @@ class CashierPinKeypad extends StatelessWidget {
     required this.onClear,
     required this.onBackspace,
     required this.clearLabel,
+    this.keyPrefix = 'cashier_pin_key_',
     this.compact = false,
   });
 
@@ -18,6 +19,7 @@ class CashierPinKeypad extends StatelessWidget {
   final ValueChanged<String> onDigit;
   final VoidCallback onClear, onBackspace;
   final String clearLabel;
+  final String keyPrefix;
   final bool compact;
 
   @override
@@ -46,7 +48,7 @@ class CashierPinKeypad extends StatelessWidget {
           'back',
         ])
           OutlinedButton(
-            key: ValueKey('cashier_pin_key_$value'),
+            key: ValueKey('$keyPrefix$value'),
             style: OutlinedButton.styleFrom(
               foregroundColor: Colors.white,
               side: const BorderSide(color: Colors.white38),
