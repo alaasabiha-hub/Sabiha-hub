@@ -669,3 +669,44 @@ missing source-document workflows.
   action was performed in this customer check.
 - The report-export acceptance status is explicitly **unverified**: no PDF or
   Excel artifact from the live owner UI was captured and inspected.
+
+## Follow-up — QA loyalty rules and final export check (2026-12-08 20:10 UTC)
+
+- In the authenticated QA owner UI, saved future visit-redemption terms version
+  2 for the existing QA policy. The UI and server response show the saved terms
+  as valid, but redemption remains disabled until its separate explicit
+  activation. The choices are: visits grouped within the same policy version;
+  no visit expiry; restore visits when a reward booking is cancelled; and honor
+  an issued reward while offsetting a refunded contributing visit against
+  future visits. Saving the terms did not issue a reward, reserve/consume a
+  visit, change an invoice, or create a financial event.
+- The current owner UI still reports 0 earned/reversed/pending visits. It says
+  it could not load mixed-invoice reward conditions, could not load cashier
+  reward delegations, and there is no cashier eligible for this branch. The UI
+  also identifies tax treatment for mixed invoices as requiring owner review.
+  No cashier permission was expanded and no reward-redemption activation was
+  attempted. These are concrete blockers to a live reward-spend acceptance.
+- The customer’s synthetic QA vehicle `QA0001` remains visible in the signed-in
+  customer UI. A service and appointment slot were available, but the booking
+  was not submitted; consequently this pass created no booking, visit,
+  notification, invoice, refund, return, or reward document.
+- The report PDF/Excel buttons were invoked once in the owner UI, but no
+  downloadable artifact was captured for inspection. The owner session later
+  returned to the employee-login screen, so no second export attempt or further
+  owner-only workflow was made. PDF/Excel export acceptance remains open.
+- The live Sabiha AI evidence page displayed 9 QA invoices totaling 749 EGP,
+  9 cash collection events totaling 749 EGP, 0 expense rows, 3 bookings, and 0
+  completed bookings. This verifies the evidence-backed dashboard response;
+  it is not an external-model response. No paid provider was called.
+- No application code, schema, hosted data row, user role, cashier PIN,
+  production setting, ETA setting, printer job, or source invoice was changed
+  in this follow-up. The policy-term save was QA-only and performed through the
+  owner UI. Because the changes in this pass were operational/documentation
+  only, no code test suite was rerun.
+- The remaining ten operational acceptance groups are not closed by this
+  follow-up. In particular, live booking/visit documents, rewards and refunds
+  require owner-authenticated prerequisites; the cashier now shows the PIN
+  screen, and the owner session returned to the login screen. The combined
+  owner reauthentication and cashier PIN entry must be completed in the UI
+  before those workflows can be resumed. No credentials or PINs should be sent
+  in chat.
