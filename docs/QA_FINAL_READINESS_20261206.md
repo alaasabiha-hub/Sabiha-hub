@@ -317,3 +317,49 @@ paper job should be sent while the printer is unavailable.
   approval control required recent MFA. No device/PIN/security setting was
   changed in this follow-up. Confirm the exact policy in the final admin
   acceptance session before release.
+
+## Final handoff preparation — 2026-12-08
+
+- This section supersedes outdated repository-topology notes above. A fresh
+  fetch of `origin/main` resolved the earlier misleading result from the stale
+  local `main` pointer: `codex/qa-integration-20261206` shares ancestry with
+  `origin/main`, is 25 commits ahead and 0 behind, and no force-push or write to
+  `main` was made. Every path tracked by the current remote `main` has a
+  matching file in the integration tree. The branch is ready for a normal PR
+  review; it has not been merged.
+- Two of the 13 previously skipped document-artifact gates were executable
+  from actual QA invoice documents already stored in the private QA runtime.
+  With the previously approved invoice HTTPS origin, the phase-four artifact
+  check and all 30 five-invoice PDF combinations passed (five invoices × two
+  languages × three paper sizes). The PDFs are local QA build artifacts and
+  were not committed. The 11 other skip groups remain gated by actual
+  transaction records, independent local Auth sessions, or authenticated
+  evidence that is not present; no records were fabricated to mark them green.
+- PDF generation initially failed because older QA invoice rows and the local
+  Dart-define file lacked `INVOICE_PORTAL_ORIGIN`. The origin already present
+  in the project’s QA invitation template, `https://sabiha-hub-qa-invoices.pages.dev`,
+  responded successfully over HTTPS (HTTP 200); the logo resource also
+  returned HTTP 200. Supplying this approved origin for local PDF/build tests
+  generated working artifacts without changing invoice rows or the hosted QA
+  project. The personal invoice links/tokens remain only in ignored local QA
+  fixtures and were not copied into this report.
+- Current release candidate source: commit `085b1ee` on
+  `codex/qa-integration-20261206`; current `origin/main` tip at review was
+  `ff89210`. QA Web Release passed and returned local HTTP 200 for the app
+  shell and compiled JavaScript. The bundle contains only the QA Supabase host
+  and the approved QA invoice origin. Android arm64 Release passed (53.7 MB)
+  and is unsigned. iOS Release passed using Xcode 16.4 with code signing
+  disabled; the 40 MB `.app` is unsigned and is not an installable IPA. A
+  local QA handoff bundle with SHA-256 values is at
+  `build/release-candidate-qa-20261208/README.txt`. Store signing/provisioning
+  were not supplied, so neither mobile artifact is store-ready.
+- No production deployment, `main` merge, ETA activation, real payment,
+  physical print job, paid service, or live campaign was performed.
+- Final blockers still needing owner-controlled or operational acceptance:
+  the refund workflow is correctly denied to the current test cashier by
+  server permission checks; do not widen the role outside the approved
+  branch-scoped process. Remaining skipped cases need their source records and
+  authenticated sessions generated through real QA workflows. The 60-minute
+  cross-role session exercise and physical Star printer check remain separate
+  operational validations. Android/iOS store signing requires owner-managed
+  credentials and profiles.
