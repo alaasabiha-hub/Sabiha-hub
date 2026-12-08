@@ -71,8 +71,10 @@ acceptance blockers are recorded at the end.
   local QA data only. SHA-256:
   `d317fd415b8e108d3a4623547ca5a9d306e788fd2444f1d7a6bb7cb0def5a6fa`.
 - Actual QA invoice PDF checks passed in Arabic/English on A4, 58 mm, and 80 mm.
-  Report PDF/Excel export checks passed. Test artifacts remain in local
-  temporary directories and are not committed.
+  Earlier export-code checks passed, but the current live owner-report PDF/Excel
+  artifact was not captured from the UI; it remains an open acceptance item.
+  Invoice test artifacts remain in local temporary directories and are not
+  committed.
 - The active local cashier and staff/owner QA pages responded. A new empty
   cashier order was visible. No sale, refund, or paper-print task was run in
   this final security/build pass.
@@ -646,3 +648,24 @@ missing source-document workflows.
   document/source-gated acceptance groups listed above remain open; no attempt
   was made to bypass owner authentication, widen refund rights, enable public
   reward spending, or manufacture a payment/return record.
+
+
+## Follow-up — customer QA preparation (2026-12-08)
+
+- In the authenticated QA customer interface, the loyalty page showed 0 current
+  points, 0 eligible service visits, and no server-side reward program balance
+  available for redemption. It displayed the synthetic “QA acceptance coupon”
+  (10%, minimum 0 EGP, discount cap 20 EGP, expires 2026-12-31); the page states
+  that final eligibility is checked by the server at submission. No coupon was
+  redeemed and no loyalty balance or program setting was changed.
+- Created one clearly synthetic vehicle through the customer app's “My cars”
+  flow: QA Test Motors / QA Sedan, year 2022, blue, plate QA0001. The customer
+  booking flow then loaded the sedan service “غسل داخلي” at 100 EGP, branch
+  دمياط الجديدة, with an available slot on 2026-12-09 at 10:00 Africa/Cairo. The
+  booking was not submitted, so no appointment or notification was created.
+- This prepares a legitimate QA fixture for booking-related follow-up, but it
+  does not close any of the ten remaining document/report/reward/refund/return
+  acceptance groups. No sale, payment, refund, loyalty redemption, or print
+  action was performed in this customer check.
+- The report-export acceptance status is explicitly **unverified**: no PDF or
+  Excel artifact from the live owner UI was captured and inspected.
