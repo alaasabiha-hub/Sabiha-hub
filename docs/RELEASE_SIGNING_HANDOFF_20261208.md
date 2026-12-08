@@ -52,12 +52,15 @@ do not send them in chat or commit them:
 
 ## Remaining non-code prerequisites
 
-- Owner, manager, employee, and an independent customer Auth identity are now
+- Owner, manager, employee, and an independent customer Auth identity remained
   open in separate QA tabs; the customer Auth UID was verified distinct from the
   manager and its display name was changed to “QA Customer” through the customer
-  profile UI. The cashier POS is also open. The five-role observation began at
-  2026-12-08 15:34:21 UTC and is still running; do not mark it passed until a
-  direct observation at or after 16:34:21 UTC.
+  profile UI. The cashier POS was also open. The simultaneous observation ran
+  from 2026-12-08 15:34:21 UTC to a direct five-tab check at 16:34:27 UTC. All
+  five tabs remained in their expected authenticated role views with no observed
+  logout or cross-role identity change. Owner and customer were reloaded during
+  the hour; the other roles were navigated within the apps. Network-loss recovery
+  was not part of this duration check.
 - Actual system-created source records and authenticated sessions for the ten
   remaining document/session-gated acceptance groups listed in
   `QA_FINAL_READINESS_20261206.md`.

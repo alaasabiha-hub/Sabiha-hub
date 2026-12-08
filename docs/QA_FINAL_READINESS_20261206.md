@@ -481,3 +481,26 @@ paper job should be sent while the printer is unavailable.
   session observation still in progress. The local Flutter suite remains
   **1,277 passed / 13 skipped / 0 failed**; the live UI check does not change
   that test-run count.
+
+## Follow-up — five-role session observation complete (2026-12-08)
+
+- At 2026-12-08 16:34:27 UTC, the owner, manager, employee, customer, and cashier
+  QA tabs were all still authenticated in their expected role views. This was
+  more than 60 minutes after the concurrent observation began at 15:34:21 UTC.
+- Read-only UI checks confirmed the owner evidence overview, QA Manager
+  dashboard, QA Discount Approver dashboard, QA Customer profile, and QA
+  cashier POS. The cashier still showed an empty new ticket; no sale, payment,
+  refund, or print was initiated. The customer profile showed the retained QA
+  Customer name. The earlier read-only identity comparison had confirmed its
+  Auth UID differs from the manager's.
+- The owner and customer tabs had been reloaded during the hour and returned to
+  their authenticated views. The manager and employee were navigated within
+  their respective dashboards; the cashier was navigated to invoice and print
+  queue views and returned to the empty POS. No logout or cross-role identity
+  change was observed. This confirms the hour-long concurrent UI session
+  observation; it does not exercise network loss or every token-refresh edge.
+- Live Sabiha AI evidence response remains passed as recorded above. The local
+  Flutter result remains **1,277 passed / 13 skipped / 0 failed**. Ten
+  document/session-gated operational acceptance groups remain open; see the
+  categories listed in the transfer readiness record. Physical printer testing
+  and external mobile signing prerequisites remain outstanding.
