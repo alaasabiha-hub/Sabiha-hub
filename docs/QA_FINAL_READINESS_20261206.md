@@ -615,3 +615,34 @@ missing source-document workflows.
   evidence remain from the previously documented run; no code was changed, so
   the suite was not rerun. Production, `main`, ETA, printer configuration, and
   app signing were untouched.
+
+## Follow-up — cashier connectivity incident (2026-12-08 17:47 UTC)
+
+- On the active QA cashier page at `127.0.0.1:8768`, the UI displayed its
+  temporary server-connection warning. The cashier session and empty order
+  remained present. Selecting the UI's read-only Retry cleared the warning and
+  displayed “Server connection restored.” The paid-invoices view then loaded
+  existing QA invoices; the cashier was returned to the empty order. No sale,
+  payment, refund, or print action was taken.
+- The local UI server returned HTTP 200 in 17 ms. The hosted QA project remained
+  `ACTIVE_HEALTHY`. A read-only Postgres snapshot showed 18 of 60 configured
+  connections, 2 active, 15 idle, and 0 idle-in-transaction. For the 32-minute
+  log window around the observation, the available gateway/Edge entries were
+  successful (no 5xx), and the 76 Postgres entries were `LOG` / SQLSTATE 00000.
+  The unified log result did not include a distinct PostgREST log source, so it
+  cannot establish whether an individual client request briefly timed out at
+  PostgREST.
+- The cashier's device-health check has a 12-second client timeout and preserves
+  the order and device approval for a transient error. The UI Retry succeeded
+  without a server restart or configuration change. Evidence points to a
+  transient client-side request/transport failure rather than persistent API
+  downtime or connection-pool exhaustion; the exact failed request and client
+  exception were not captured, so a more specific root cause is not proven.
+  No app code or database setting was changed in response to this single
+  recovered event. If it recurs, collect the failing request ID and sanitized
+  client error before changing retry policy or connection settings.
+- A fresh owner login page is prepared at local QA port 8777 (tab 75) for the
+  owner-only report/reward checks. The cashier remains at the empty POS. The ten
+  document/source-gated acceptance groups listed above remain open; no attempt
+  was made to bypass owner authentication, widen refund rights, enable public
+  reward spending, or manufacture a payment/return record.
