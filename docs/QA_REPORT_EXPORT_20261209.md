@@ -15,3 +15,7 @@ The owner finance dashboard now uses a web-native Blob download on web builds an
 ## Remaining acceptance step
 
 Verify one PDF and one XLSX download in a full browser session that exposes its downloads, then check the PDF `%PDF` header and the XLSX ZIP container. Do not treat the UI click alone as proof of file delivery.
+
+## QA follow-up — 2026-12-09
+
+A repeat UI attempt after the web download fix activated the PDF and Excel controls, but produced no new files in the local Downloads folder. Both export artifacts remain unverified. The report screen displayed 6 invoices / 6 payment events, gross 500 EGP, net and cash collected 499 EGP, and 1 EGP discount; no card payment was recorded. The later owner-evidence screen showed a broader 30-day window (2026-11-09–2026-12-09): net active invoices 849 EGP, net cash 749 EGP, 3 bookings, 0 completed bookings, 0 recorded expenses. The new booking dated 2026-12-10 is outside that period.
