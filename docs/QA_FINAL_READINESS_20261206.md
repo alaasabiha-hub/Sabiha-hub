@@ -406,3 +406,19 @@ paper job should be sent while the printer is unavailable.
   source documents or independently authenticated owner/manager/employee/
   customer sessions. Device printing and Android/iOS signing remain external
   prerequisites; do not mark them passed based on this checkout.
+
+## Follow-up — QA app bundle refreshed (2026-12-08)
+
+- Rebuilt Web Release r5 after the checkout fix, then rebuilt Android arm64
+  Release and iOS Release from the same QA source state. The packaged artifacts
+  and SHA-256 values are in the local, untracked
+  `build/release-candidate-qa-20261208-r5/README.txt` handoff bundle. Archive
+  integrity passed for Web, APK, and iOS app ZIP; the Web ZIP contains only the
+  isolated QA Supabase host. No service-role key or service-role JWT is present
+  in the public client bundle.
+- Android and iOS remain unsigned; their package/store signing and provisioning
+  still require owner-controlled credentials. These are QA review artifacts,
+  not distribution-ready or deployed builds.
+- The customer and cashier QA tabs remain open. Three separate staff login
+  tabs are prepared for owner, manager, and employee; the owner must enter those
+  credentials personally before the simultaneous 60-minute test can begin.
