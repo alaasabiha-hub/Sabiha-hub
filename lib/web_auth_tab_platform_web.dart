@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:js_interop';
 import 'dart:math';
 
@@ -127,4 +128,78 @@ Future<bool> _tryClaimWebAuthTabBroadcast(String tabId) async {
 
 void reloadSabihaWebAuthSurface(String route) {
   web.window.location.href = Uri.base.replace(fragment: route).toString();
+}
+
+String? _cashierPinSessionKey(String terminalId, String branchId) {
+  try {
+    final tabId = web.window.sessionStorage.getItem(_webAuthTabStorageKey);
+    if (tabId == null || !RegExp(r'^[a-zA-Z0-9_-]{16,80}$').hasMatch(tabId)) {
+      return null;
+    }
+    if (!RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(terminalId) ||
+        !RegExp(r'^[0-9a-fA-F-]{36}$').hasMatch(branchId)) {
+      return null;
+    }
+    // sessionStorage is tab-scoped; including the claimed Auth tab id also
+    // prevents a duplicated browser tab from inheriting the PIN capability.
+    return 'sabiha-cashier-pin-v1-$terminalId-$branchId-$tabId';
+  } catch (_) {
+    return null;
+  }
+}
+
+Map<String, Object?>? readCashierPinSession(
+  String terminalId,
+  String branchId,
+) {
+  final key = _cashierPinSessionKey(terminalId, branchId);
+  if (key == null) return null;
+  try {
+    final raw = web.window.sessionStorage.getItem(key);
+    if (raw == null || raw.length > 1024) return null;
+    final decoded = jsonDecode(raw);
+    if (decoded is! Map) return null;
+    final token = decoded['token'];
+    final activity = decoded['last_activity_ms'];
+    if (token is! String || token.length < 40 || token.length > 200) {
+      return null;
+    }
+    if (activity is! int || activity <= 0) return null;
+    return {'token': token, 'last_activity_ms': activity};
+  } catch (_) {
+    return null;
+  }
+}
+
+Future<void> writeCashierPinSession(
+  String terminalId,
+  String branchId,
+  String token,
+  DateTime lastActivity,
+) async {
+  final key = _cashierPinSessionKey(terminalId, branchId);
+  if (key == null || token.length < 40 || token.length > 200) return;
+  try {
+    web.window.sessionStorage.setItem(
+      key,
+      jsonEncode({
+        'token': token,
+        'last_activity_ms': lastActivity.millisecondsSinceEpoch,
+      }),
+    );
+  } catch (_) {
+    // The server-side PIN session remains authoritative. Storage failure only
+    // means a refresh will require the employee to enter PIN again.
+  }
+}
+
+Future<void> clearCashierPinSession(String terminalId, String branchId) async {
+  final key = _cashierPinSessionKey(terminalId, branchId);
+  if (key == null) return;
+  try {
+    web.window.sessionStorage.removeItem(key);
+  } catch (_) {
+    // A stale browser storage entry is harmless: the server validates expiry,
+    // revocation, user, branch, and device session before restoring it.
+  }
 }

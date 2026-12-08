@@ -10,6 +10,9 @@ import 'cashier_branding.dart';
 import 'cashier_invoice_draft.dart';
 import 'cashier_pin_entry.dart';
 import 'cashier_shifts.dart';
+import 'web_auth_tab_platform_stub.dart'
+    if (dart.library.js_interop) 'web_auth_tab_platform_web.dart'
+    as web_auth_tab;
 
 String cashierPairingFailureMessage({required bool arabic, Object? errorCode}) {
   String t(String a, String e) => arabic ? a : e;
@@ -751,6 +754,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   );
   Timer? idleTimer, accessTimer;
   bool locked = true, terminalUnavailable = false, checkingAccess = false;
+  bool restoringPinSession = true;
   bool checkingShift = false;
   int _accessCheckFailures = 0;
   Duration? _effectiveIdleTimeout;
@@ -815,6 +819,96 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     _activeDraftReferenceReady = _loadActiveDraftReference();
     _resetIdleTimer();
     _scheduleAccessCheck();
+    unawaited(_restoreCashierPinSession());
+  }
+
+  Future<void> _restoreCashierPinSession() async {
+    final saved = web_auth_tab.readCashierPinSession(
+      widget.terminalId,
+      widget.branch,
+    );
+    if (saved == null) {
+      if (mounted) setState(() => restoringPinSession = false);
+      return;
+    }
+    final token = saved['token'];
+    final activity = saved['last_activity_ms'];
+    if (token is! String || activity is! int) {
+      await web_auth_tab.clearCashierPinSession(
+        widget.terminalId,
+        widget.branch,
+      );
+      if (mounted) setState(() => restoringPinSession = false);
+      return;
+    }
+    final lastActivity = DateTime.fromMillisecondsSinceEpoch(activity);
+    final now = DateTime.now();
+    final timeout = _effectiveIdleTimeout;
+    if (lastActivity.isAfter(now.add(const Duration(seconds: 30))) ||
+        (timeout != null && now.difference(lastActivity) >= timeout)) {
+      await web_auth_tab.clearCashierPinSession(
+        widget.terminalId,
+        widget.branch,
+      );
+      if (mounted) setState(() => restoringPinSession = false);
+      return;
+    }
+
+    widget.client.headers = {
+      ...widget.client.headers,
+      'x-cashier-pin-session': token,
+    };
+    try {
+      final value = await widget.client
+          .rpc(
+            'cashier_pin_resume_context',
+            params: {'p_branch': widget.branch},
+          )
+          .timeout(const Duration(seconds: 12));
+      if (!mounted || value is! Map || value['worker_name'] is! String) {
+        throw StateError('Cashier PIN session could not be restored');
+      }
+      setState(() {
+        restoringPinSession = false;
+        locked = false;
+        checkingShift = true;
+        cashierName = value['worker_name'].toString();
+        error = null;
+      });
+      _resetIdleTimer();
+      await _checkShiftBeforeSale();
+    } catch (failure) {
+      final headers = Map<String, String>.from(widget.client.headers)
+        ..remove('x-cashier-pin-session');
+      widget.client.headers = headers;
+      final rejected =
+          failure is PostgrestException &&
+          (failure.code == '42501' || failure.code == '401');
+      if (rejected) {
+        await web_auth_tab.clearCashierPinSession(
+          widget.terminalId,
+          widget.branch,
+        );
+      }
+      if (mounted) {
+        setState(() {
+          restoringPinSession = false;
+          // Never restore an unvalidated token. A network failure keeps the
+          // tab-scoped copy so the next refresh can revalidate it, while the
+          // cashier remains locked until the server confirms the session.
+          locked = true;
+          error = rejected
+              ? t(
+                  'انتهت جلسة PIN أو أُلغي اعتمادها. أدخل PIN مجددًا للمتابعة.',
+                  'The PIN session expired or was revoked. Enter PIN again to continue.',
+                )
+              : t(
+                  'تعذر التحقق من جلسة PIN مؤقتًا. بقي اعتماد الجهاز محفوظًا؛ تحقق من الاتصال ثم أعد المحاولة.',
+                  'Could not verify the PIN session temporarily. Device approval remains intact; check the connection and retry.',
+                );
+        });
+      }
+    }
   }
 
   Future<void> _loadActiveDraftReference() async {
@@ -921,11 +1015,20 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
         final headers = Map<String, String>.from(widget.client.headers)
           ..remove('x-cashier-pin-session');
         widget.client.headers = headers;
+        await web_auth_tab.clearCashierPinSession(
+          widget.terminalId,
+          widget.branch,
+        );
         await widget.client.auth.signOut(scope: SignOutScope.local);
       } else if (deviceSessionExpired) {
         final headers = Map<String, String>.from(widget.client.headers)
           ..remove('x-cashier-pin-session');
         widget.client.headers = headers;
+        await web_auth_tab.clearCashierPinSession(
+          widget.terminalId,
+          widget.branch,
+        );
+        if (!mounted) return;
         ScaffoldMessenger.of(context)
           ..hideCurrentSnackBar()
           ..showSnackBar(
@@ -962,6 +1065,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     final headers = Map<String, String>.from(widget.client.headers)
       ..remove('x-cashier-pin-session');
     widget.client.headers = headers;
+    await web_auth_tab.clearCashierPinSession(widget.terminalId, widget.branch);
     try {
       await widget.client.auth.signOut(scope: SignOutScope.local);
     } catch (_) {
@@ -973,6 +1077,17 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
 
   void _resetIdleTimer() {
     idleTimer?.cancel();
+    final token = widget.client.headers['x-cashier-pin-session'];
+    if (!locked && token != null) {
+      unawaited(
+        web_auth_tab.writeCashierPinSession(
+          widget.terminalId,
+          widget.branch,
+          token,
+          DateTime.now(),
+        ),
+      );
+    }
     final timeout = _effectiveIdleTimeout;
     if (timeout != null) idleTimer = Timer(timeout, _lock);
   }
@@ -982,6 +1097,9 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     final headers = Map<String, String>.from(widget.client.headers)
       ..remove('x-cashier-pin-session');
     widget.client.headers = headers;
+    unawaited(
+      web_auth_tab.clearCashierPinSession(widget.terminalId, widget.branch),
+    );
     setState(() {
       locked = true;
       cashierName = null;
@@ -995,6 +1113,14 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
       ...widget.client.headers,
       'x-cashier-pin-session': token,
     };
+    unawaited(
+      web_auth_tab.writeCashierPinSession(
+        widget.terminalId,
+        widget.branch,
+        token,
+        DateTime.now(),
+      ),
+    );
     setState(() {
       locked = false;
       checkingShift = true;
@@ -1230,6 +1356,11 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
                   ),
                 ],
               ),
+            )
+          : restoringPinSession
+          ? const Scaffold(
+              key: ValueKey('cashier_pin_session_restore'),
+              body: Center(child: CircularProgressIndicator()),
             )
           : locked
           ? CashierPinEntryScreen(
