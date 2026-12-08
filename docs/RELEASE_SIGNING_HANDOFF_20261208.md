@@ -2,7 +2,7 @@
 
 ## Current safe state
 
-- Current integration branch: `codex/qa-integration-20261206` at `67f4cb2`.
+- Current integration branch: `codex/qa-integration-20261206` (see the GitHub branch for its current exact tip). The QA app binaries were built from `65ea1df`; the later integration commits changed only handoff/readiness documentation.
 - The r5 bundle in `build/release-candidate-qa-20261208-r5/` targets QA only.
 - It contains a QA Web ZIP, an unsigned Android arm64 APK, and an unsigned iOS
   `.app` ZIP. It is a review bundle, not an installable store release.
