@@ -2,7 +2,7 @@
 
 ## Current safe state
 
-- Current integration branch: `codex/qa-integration-20261206` at `ff59aa4`.
+- Current integration branch: `codex/qa-integration-20261206` at `67f4cb2`.
 - The r5 bundle in `build/release-candidate-qa-20261208-r5/` targets QA only.
 - It contains a QA Web ZIP, an unsigned Android arm64 APK, and an unsigned iOS
   `.app` ZIP. It is a review bundle, not an installable store release.
@@ -52,9 +52,12 @@ do not send them in chat or commit them:
 
 ## Remaining non-code prerequisites
 
-- Owner login to the prepared QA owner tab, then begin the five-role concurrent
-  session observation; the 60-minute duration cannot be accelerated or inferred
-  from shorter checks.
+- Owner, manager, employee, and an independent customer Auth identity are now
+  open in separate QA tabs; the customer Auth UID was verified distinct from the
+  manager and its display name was changed to “QA Customer” through the customer
+  profile UI. The cashier POS is also open. The five-role observation began at
+  2026-12-08 15:34:21 UTC and is still running; do not mark it passed until a
+  direct observation at or after 16:34:21 UTC.
 - Actual system-created source records and authenticated sessions for the
   eleven document/session-gated acceptance groups listed in
   `QA_FINAL_READINESS_20261206.md`.

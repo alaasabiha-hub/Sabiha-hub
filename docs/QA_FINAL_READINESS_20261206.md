@@ -419,6 +419,27 @@ paper job should be sent while the printer is unavailable.
 - Android and iOS remain unsigned; their package/store signing and provisioning
   still require owner-controlled credentials. These are QA review artifacts,
   not distribution-ready or deployed builds.
-- The customer and cashier QA tabs remain open. Three separate staff login
-  tabs are prepared for owner, manager, and employee; the owner must enter those
-  credentials personally before the simultaneous 60-minute test can begin.
+- The later 2026-12-08 follow-up below supersedes this earlier browser-state
+  note: all five QA role tabs are now authenticated and the concurrent 60-minute
+  check is in progress.
+
+
+## Follow-up — five-role session observation in progress (2026-12-08)
+
+- The existing QA customer account was retained; no second customer account or
+  email was created. A read-only Auth identity comparison confirmed its UID is
+  distinct from the QA Manager. The prior matching “QA Manager” customer display
+  name was cosmetic; the customer changed only the full name to “QA Customer”
+  through the customer profile UI, preserving the login email and other profile
+  fields. The updated name remained visible after the profile save.
+- Separate QA tabs now show the owner dashboard, QA Manager dashboard, QA
+  Discount Approver dashboard, authenticated QA Customer profile, and cashier
+  product catalog/POS. No tab was logged out to establish the other roles.
+- The concurrent five-role timer began at 2026-12-08 15:34:21 UTC. It remains
+  **in progress** until a direct check at or after 16:34:21 UTC confirms every
+  role is still present. The customer profile was reloaded and visibly returned
+  to the saved QA Customer identity. No payment, refund, physical print, or
+  account creation was performed for this session check.
+- One additional owner reports-screen PDF click was observed; the button briefly
+  disabled and returned, but no new file appeared in Downloads. This attempt is
+  **not counted as a successful export** and does not change the acceptance case.
