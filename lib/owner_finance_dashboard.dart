@@ -1,6 +1,7 @@
 import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -10,6 +11,7 @@ import 'owner_finance_pdf.dart';
 import 'owner_finance_excel.dart';
 import 'owner_financial_review_panel.dart';
 import 'owner_cash_flow_panel.dart';
+import 'report_download.dart';
 
 const _financeNavy = Color(0xff071a36);
 const _financeBlue = Color(0xff174b83);
@@ -1156,7 +1158,7 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
         arabic: ar,
       );
       if (!mounted || widget.gateway.currentUserId != actor) return;
-      await FilePicker.saveFile(
+      await _saveReport(
         fileName: 'sabiha_owner_finance_${_dateKey(from)}_${_dateKey(to)}.pdf',
         bytes: bytes,
         mimeType: 'application/pdf',
@@ -1185,7 +1187,7 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
         rtl: ar,
       );
       if (!mounted || widget.gateway.currentUserId != actor) return;
-      await FilePicker.saveFile(
+      await _saveReport(
         fileName: 'sabiha_owner_finance_${_dateKey(from)}_${_dateKey(to)}.xlsx',
         bytes: bytes,
         mimeType:
@@ -1198,6 +1200,26 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     } finally {
       if (mounted) setState(() => exporting = false);
     }
+  }
+
+  Future<void> _saveReport({
+    required String fileName,
+    required Uint8List bytes,
+    required String mimeType,
+  }) async {
+    if (kIsWeb) {
+      await downloadReportBytes(
+        bytes: bytes,
+        fileName: fileName,
+        mimeType: mimeType,
+      );
+      return;
+    }
+    await FilePicker.saveFile(
+      fileName: fileName,
+      bytes: bytes,
+      mimeType: mimeType,
+    );
   }
 
   void _message(String value) {
