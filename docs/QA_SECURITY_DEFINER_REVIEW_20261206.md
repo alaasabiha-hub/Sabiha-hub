@@ -1,16 +1,17 @@
-# QA SECURITY DEFINER review — 2026-12-06
+# QA SECURITY DEFINER review — 2026-12-08
 
-Scope: the 30 public `SECURITY DEFINER` RPCs currently executable by the
+Scope: the 31 public `SECURITY DEFINER` RPCs currently executable by the
 `authenticated` role in the isolated hosted QA project. This is a point-in-time
 manual review of catalog grants, definitions, caller checks, and the private
 helpers they delegate to. It is not a production approval.
 
 ## Shared controls verified
 
-- All 30 were checked individually in `pg_proc`; none is executable by
+- All 31 were checked individually in `pg_proc`; none is executable by
   `anon`. The exposed wrappers grant execution to `authenticated` only where
   the client workflow needs them.
-- All 30 have `search_path=pg_catalog`. Functions that must run with an empty
+- All 31 have a fixed search path (currently `pg_catalog` for exposed wrappers).
+  Functions that must run with an empty
   path are configured with `search_path=""`; service-only and trigger
   functions were not included in the 30-user-callable warning set.
 - The customer wrapper family calls
@@ -33,6 +34,7 @@ helpers they delegate to. It is not a production approval.
 | `apply_cashier_booking_invoice_discount(uuid,text,text,numeric,text,text)` | Requires Auth user, canonical original invoice, active cashier PIN session, and cashier limits or a single-use manager approval bound to actor, branch, invoice, cashier, amount, terms, and reason. Writes audit and immutable revision. | Scoped; no privilege bypass found. |
 | `cashier_checkout_draft_with_cash(...)` | Public wrapper delegates to private checkout, which calls `cashier_cart_actor`, validates unique request IDs/tender/amount, and issues/collects atomically through private routines. | Scoped; idempotent request boundary. |
 | `cashier_pin_discount_approval_roster(uuid)` | Requires Auth and `can_cashier_branch`; returns only active, unlocked, authorized approvers for that branch. | Scoped. |
+| `cashier_pin_resume_context(uuid)` | Requires an authenticated live invoice session, cashier permission for the requested branch, and an existing valid device-bound PIN session. It confirms the worker and PIN remain active in the same branch and returns only the worker identity/name and the original expiry; it does not issue or extend the PIN session. | Scoped; no unauthenticated resume or session renewal. |
 | `cashier_terminal_context()` | Resolves terminal by `auth.uid()`, requires active non-revoked terminal and active cashier staff permission; returns terminal/branch settings, not credentials. | Scoped. |
 | `change_customer_booking(uuid,uuid,text,date,time)` | Requires current customer; private routine locks and selects the booking by both ID and `customer_id=auth.uid()`, checks pending/unpaid/unassigned state and idempotent request payload. | Scoped. |
 | `claim_customer_product_ad()` | Requires current customer and enabled in-app preference; selects active public/targeted ads and writes only that customer’s claim state. | Scoped. |
@@ -63,7 +65,12 @@ helpers they delegate to. It is not a production approval.
 ## Findings and disposition
 
 - No anonymous execution or unpinned exposed search path was found in this
-  30-function set. No permission regression was made.
+  31-function set. The current read-only catalog check found 31 authenticated
+  callable `SECURITY DEFINER` functions, zero executable by `anon`, and fixed
+  search paths on all. Nineteen contain a direct `auth.uid()` check and 28 call
+  private helpers; remaining functions were reviewed individually above and
+  use the documented caller/session contract. No permission regression was
+  made.
 - The Supabase linter warning remains because authenticated users may call
   these RPCs. It is a review signal, not proof of unauthenticated access. Keep
   each grant only while its client call site is required; re-review individually
@@ -77,7 +84,8 @@ helpers they delegate to. It is not a production approval.
 
 ## Evidence boundaries
 
-Read-only catalog and function-definition queries were run against QA. This
+Read-only catalog and function-definition queries were run against the isolated
+QA project. The current function/grant summary was rechecked on 2026-12-08. This
 review did not execute test payments, refunds, PIN attempts, or booking changes.
-The function list and grants should be rechecked after any integration migration
-that changes these routines.
+The function list and grants should be rechecked after any integration
+migration that changes these routines.

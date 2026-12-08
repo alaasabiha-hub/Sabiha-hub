@@ -504,3 +504,65 @@ paper job should be sent while the printer is unavailable.
   document/session-gated operational acceptance groups remain open; see the
   categories listed in the transfer readiness record. Physical printer testing
   and external mobile signing prerequisites remain outstanding.
+
+## Final QA security and health check (2026-12-08)
+
+- Confirmed project identity before checks: isolated `sabiha-hub-qa`
+  (`aspijgoujajgyfgvdcav`), status `ACTIVE_HEALTHY`.
+- Supabase's current security advisor reports 31 authenticated-callable public
+  `SECURITY DEFINER` RPCs. Read-only catalog verification confirms all 31 have
+  fixed search paths, none is executable by `anon`, and the caller checks are
+  documented individually in `QA_SECURITY_DEFINER_REVIEW_20261206.md`. The
+  cashier session-resume RPC added after the prior 30-function review is scoped
+  to a live Auth/device/branch/PIN session and returns identity/expiry only; it
+  does not create or extend a PIN session. The 31-count advisory is retained as
+  a review warning; no broad grant change was applied.
+- The security advisor also reports 343 informational RLS-enabled/no-policy
+  findings on `private`-schema tables, and one warning that leaked-password
+  protection is disabled. No policy was added to internal tables without
+  matching access needs. Password protection requires a plan feature; no paid
+  upgrade was made.
+- Performance advisor findings are informational: 644 unindexed foreign-key
+  constraints and 76 indexes unused in the observed stats window. No bulk index
+  changes were applied because usage evidence and query plans are required to
+  choose safe candidates. Health advisor returned no findings.
+- These checks target QA only. No production setting, ETA integration, or
+  printer configuration was changed.
+
+## Remaining ten operational acceptance groups — current blockers (2026-12-08)
+
+The local suite still has 13 skipped test cases; that is separate from the
+operational acceptance count. The live Sabiha AI response and two document
+artifact gates (five-invoice PDF matrix and phase-four artifact) are already
+closed by the dated evidence above. The ten remaining groups are:
+
+1. Zero-value visit PDF — QA has no actual reward-covered visit invoice. The
+   owner mixed-visit screen states that issuance still needs completion, and
+   the reward issuer says public spending/new issuance is disabled.
+2. Report PDF/Excel export artifact — the owner report was visible and export
+   was invoked from the UI, but no downloaded file appeared, so no artifact
+   pass is claimed.
+3. Mixed-visit invoice PDF — current mixed invoices are not linked to a
+   completed booking/visit source.
+4. Cashier refund PDF — no refund events exist; the current cashier account is
+   denied the refund permission by the server. Permissions were not widened.
+5. Unpaid service-credit invoice PDF — QA has no eligible unpaid service
+   invoice. This workflow is management-gated; no invoice was fabricated or
+   converted from a paid sale.
+6–7. Issued and cancelled typed-reward documents — no actual issue/cancel
+   receipt exists; this cannot be generated while the reward-issuance flow is
+   disabled in the owner UI.
+8–9. Zero-value returned-goods PDF in Arabic and English — no qualifying
+   return/refund source event exists, and no zero-value receipt was fabricated.
+10. Local-HTTP loyalty flow — the local Supabase stack is healthy, but the
+   current authenticated owner/customer tabs are connected to hosted QA, not
+   local Auth. No local Auth session was supplied or created in this pass.
+
+Read-only hosted-QA integrity snapshot: **9 active invoices / 749.00 EGP**, **9
+sale events / 749.00 EGP**, one discounted invoice with **1.00 EGP** discount,
+zero active invoices without exactly one sale event, and zero payment-total
+mismatches. Nine `pos_sale` stock movements reconcile to current item balances;
+the movement chain has no breaks and no current-stock mismatch items. There are
+no current refund events, loyalty transactions, or coupon redemptions. These
+counts show current ledger consistency; they do not substitute for the ten
+missing source-document workflows.
