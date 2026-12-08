@@ -23,10 +23,11 @@ $old$;
     and not exists(select 1 from public.staff_profiles where user_id=actor and is_active and permissions->>'invoice_discount'='true')
  then raise exception 'Discount authorization required'using errcode='42501';end if;
 $new$;
-  if position(old_guard in definition)=0 then
+  if position(old_guard in definition)>0 then
+    execute replace(definition,old_guard,new_guard);
+  elsif position(new_guard in definition)=0 then
     raise exception 'Cashier discount guard changed; inspect before applying';
   end if;
-  execute replace(definition,old_guard,new_guard);
 end $$;
 
 notify pgrst, 'reload schema';

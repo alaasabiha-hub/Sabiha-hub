@@ -778,6 +778,14 @@ class _CashierCheckoutPanelState extends State<CashierCheckoutPanel> {
           'The server rejected this quote because of the stock quantity at pricing time. No invoice or payment was recorded. Refresh the draft; if this branch is set to Allow, the server build needs updating.',
         );
       }
+      if (message.contains(
+        'discount exceeds employee permission or configured limit',
+      )) {
+        return t(
+          'لم يُعتمد الخصم لهذه المسودة أو لم تعد تفاصيله مطابقة. لم يُسجّل تحصيل؛ أعد اعتماد الخصم من نافذة موافقة المدير ثم راجع الإجمالي.',
+          'This draft does not have a matching approved discount. No payment was recorded; approve the discount again, then review the total.',
+        );
+      }
       if (message.contains('offline invoice history adapter is not ready') ||
           message.contains('offline-profile invoice')) {
         return t(
@@ -865,8 +873,8 @@ class _CashierCheckoutPanelState extends State<CashierCheckoutPanel> {
       }
     }
     return t(
-      'تعذر التأكيد. حدّث بيانات البيع ثم راجع السبب المحدد. لم تُسجّل هذه المحاولة تحصيلًا.',
-      'Unable to confirm. Refresh checkout and review the specific cause. This attempt did not record a payment.',
+      'تعذر تأكيد النتيجة. لا تعاود الدفع الآن؛ تحقّق من حالة الفاتورة والمدفوعات قبل إعادة المحاولة.',
+      'The result could not be confirmed. Do not pay again yet; check the invoice and payment status before retrying.',
     );
   }
 

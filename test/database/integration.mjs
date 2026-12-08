@@ -1336,6 +1336,61 @@ await test('approval-only PIN stays out of cashier login and cannot issue a cash
  assert.equal(Number(await scalar('select total from public.business_invoices where invoice_id=$1',[productOnlySale.invoice_id])),35);
  assert.equal(Number(await scalar('select count(*) from public.business_payment_events where invoice_id=$1 and event_type=\'sale\'',[productOnlySale.invoice_id])),1,'product sale collection is recorded exactly once');
  assert.equal(Number(await scalar('select count(*) from public.business_inventory_movements where invoice_id=$1 and event_type=\'pos_sale\'',[productOnlySale.invoice_id])),1,'product stock decreases exactly once');
+ // A manager-approved discount is consumed when it is saved to the immutable
+ // quote. Issuance happens later, potentially after the five-minute PIN
+ // challenge expires, and must rehydrate only that exact saved approval.
+ const managerDiscountDraft=await scalar('select gen_random_uuid()');
+ const managerDiscountStart=await scalar('select gen_random_uuid()');
+ const managerDiscountSave=await scalar('select gen_random_uuid()');
+ const managerDiscountApprovedSave=await scalar('select gen_random_uuid()');
+ const managerDiscountIssue=await scalar('select gen_random_uuid()');
+ const managerDiscountPayment=await scalar('select gen_random_uuid()');
+ const managerDiscountToken='qa-manager-approved-cashier-discount-token-000000000000000000000000000000000000000000000000';
+ const managerDiscountTokenHash=await scalar("select encode(extensions.digest($1,'sha256'),'hex')",[managerDiscountToken]);
+ const managerDiscountItems=JSON.stringify([{item_id:vatProduct,quantity:1,staff_ids:[]}]);
+ await identity(terminalAuth,'authenticated');
+ const managerDiscountStarted=await scalar('select public.start_cashier_reviewed_draft($1,$2,$3)',[
+   managerDiscountStart,managerDiscountDraft,vatBranch]);
+ assert.equal(managerDiscountStarted.version,1);
+ const managerDiscountInitial=await scalar("select public.save_cashier_classified_reviewed_draft_with_reason($1,$2,1,$3,$4::jsonb,'fixed',0,null,null)",[
+   managerDiscountSave,managerDiscountDraft,vatBranch,managerDiscountItems]);
+ assert.equal(managerDiscountInitial.version,2);assert.equal(Number(managerDiscountInitial.quote.total),35);
+ await identity(terminalAuth,'postgres');
+ const managerDiscountApproval=await scalar(`select private.cashier_pin_issue_discount_approval(
+   $1,$2,$3,'333333',$4,$5,2,$6::jsonb,null,'fixed',1,
+   'QA manager approved cash checkout discount',$7)`,[
+   terminalAuth,vatSessionToken,approvalWorker,vatBranch,managerDiscountDraft,
+   managerDiscountItems,managerDiscountTokenHash]);
+ assert.equal(managerDiscountApproval.ok,true,'manager PIN authorizes the exact draft discount independently of cashier limits');
+ await identity(terminalAuth,'authenticated');
+ const managerDiscountSaved=await scalar(`select public.save_cashier_classified_reviewed_draft_with_manager_approval(
+   $1,$2,2,$3,$4::jsonb,'fixed',1,null,'QA manager approved cash checkout discount',$5)`,[
+   managerDiscountApprovedSave,managerDiscountDraft,vatBranch,managerDiscountItems,managerDiscountToken]);
+ assert.equal(managerDiscountSaved.version,3);assert.equal(Number(managerDiscountSaved.quote.total),34);
+ await identity(owner,'postgres');
+ const managerDiscountStockBefore=Number(await scalar('select stock_quantity from public.business_catalog_items where item_id=$1',[vatProduct]));
+ await identity(terminalAuth,'authenticated');
+ const managerDiscountSale=await scalar("select public.cashier_checkout_draft_with_cash($1,$2,'product',$3,$4,3,0,$5,34,40,null,null,null,null)",[
+   managerDiscountIssue,managerDiscountPayment,vatBranch,managerDiscountDraft,saleShift]);
+ assert.equal(managerDiscountSale.issued,true);assert.equal(managerDiscountSale.payment_status,'paid');
+ assert.equal(Number(managerDiscountSale.collected_amount),34);assert.equal(Number(managerDiscountSale.cash_tendered),40);
+ assert.equal(Number(managerDiscountSale.change_given),6);assert.equal(managerDiscountSale.payment_gateway_invoked,false);
+ assert.deepEqual(await scalar("select public.cashier_checkout_draft_with_cash($1,$2,'product',$3,$4,3,0,$5,34,40,null,null,null,null)",[
+   managerDiscountIssue,managerDiscountPayment,vatBranch,managerDiscountDraft,saleShift]),managerDiscountSale,
+   'manager-approved discounted checkout retry returns the same invoice and payment');
+ await identity(owner,'postgres');
+ const managerDiscountProof=await scalar(`select jsonb_build_object(
+   'subject',p.subject,'total',(select total from public.business_invoices where invoice_id=p.invoice_id),
+   'sales',(select count(*) from public.business_payment_events e where e.invoice_id=p.invoice_id and e.event_type='sale'),
+   'payment_parts',(select count(*) from private.cashier_invoice_payment_parts e where e.invoice_id=p.invoice_id),
+   'stock_moves',(select count(*) from public.business_inventory_movements m where m.invoice_id=p.invoice_id and m.event_type='pos_sale'),
+   'manager',(select approved_by_worker_id from private.cashier_discount_audit where draft_id=p.draft_id and approval_id is not null))
+   from private.cashier_invoice_postings p where p.request_id=$1`,[managerDiscountIssue]);
+ assert.equal(managerDiscountProof.subject.kind,'walk_in_product');assert.equal(Number(managerDiscountProof.total),34);
+ assert.equal(Number(managerDiscountProof.sales),1);assert.equal(Number(managerDiscountProof.payment_parts),1);
+ assert.equal(Number(managerDiscountProof.stock_moves),1);assert.equal(managerDiscountProof.manager,approvalWorker);
+ assert.equal(Number(await scalar('select stock_quantity from public.business_catalog_items where item_id=$1',[vatProduct])),managerDiscountStockBefore-1,
+   'approved discount checkout decrements inventory exactly once');
  const cancelDraft='00000000-0000-4000-8000-000000000085';
  const cancelStart='00000000-0000-4000-8000-000000000086';
  const cancelSave='00000000-0000-4000-8000-000000000087';
