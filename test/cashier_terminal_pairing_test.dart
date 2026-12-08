@@ -30,6 +30,36 @@ void main() {
     expect(cashierTerminalAccessCheckDelay(20), const Duration(minutes: 15));
   });
 
+  test('cashier PIN renewal runs before the server session expires', () {
+    expect(cashierPinSessionRenewalDelay(0), const Duration(hours: 4));
+    expect(cashierPinSessionRenewalDelay(1), const Duration(minutes: 2));
+    expect(cashierPinSessionRenewalDelay(2), const Duration(minutes: 4));
+    expect(cashierPinSessionRenewalDelay(3), const Duration(minutes: 8));
+    expect(cashierPinSessionRenewalDelay(4), const Duration(minutes: 15));
+  });
+
+  test('only server authorization rejection locks the cashier PIN session', () {
+    expect(
+      cashierPinRenewalRequiresLock(
+        PostgrestException(message: 'revoked', code: '42501'),
+      ),
+      isTrue,
+    );
+    expect(
+      cashierPinRenewalRequiresLock(
+        PostgrestException(message: 'expired', code: '401'),
+      ),
+      isTrue,
+    );
+    expect(
+      cashierPinRenewalRequiresLock(
+        PostgrestException(message: 'temporary server error', code: '503'),
+      ),
+      isFalse,
+    );
+    expect(cashierPinRenewalRequiresLock(TimeoutException('network')), isFalse);
+  });
+
   test(
     'consumed pairing code failure tells the owner to issue a fresh code',
     () {
