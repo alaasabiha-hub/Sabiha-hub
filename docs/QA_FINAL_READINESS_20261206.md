@@ -392,6 +392,10 @@ paper job should be sent while the printer is unavailable.
   zero-stock checkout. Exactly one automatic print job exists (`submitted`, one
   attempt, not a reprint); this records queueing only and does not prove physical
   output. The cashier UI showed the invoice summary and a new empty order.
+- A separate local database integration case starts a product at exactly zero,
+  then verifies sale to -1, one cash event, one stock movement, one owner
+  shortage notification, and same-request retry idempotency. This is isolated
+  integration evidence, not a hosted QA UI zero-balance sale.
 - Final targeted verification: database integration **164/164**; cashier
   Flutter tests **97/97**; targeted Flutter analysis clean; QA web build passed
   and HTTP 200 readback confirmed the new bundle. No additional payment,
