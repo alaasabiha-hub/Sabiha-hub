@@ -609,7 +609,8 @@ missing source-document workflows.
   permission, reward-runtime, or local-auth prerequisites enumerated above.
   No sale, payment, refund, return, reward issuance, permission change, or print
   retry was used to manufacture source data during this follow-up.
-- The integration branch and source state did not change during this pass.
+- No application code or binary changed in this pass; this acceptance evidence
+  was added as documentation-only commit `71770d3` on the integration branch.
   Flutter analysis and the 1,277 passed / 13 skipped / 0 failed full-suite
   evidence remain from the previously documented run; no code was changed, so
   the suite was not rerun. Production, `main`, ETA, printer configuration, and
