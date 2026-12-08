@@ -446,8 +446,9 @@ paper job should be sent while the printer is unavailable.
   returned to QA Customer.
 - Read-only hosted QA inventory at 2026-12-08 15:45 UTC showed 9 active invoices
   (2 mixed and 7 product), no zero-total or refund-status invoice, one open
-  two-line draft for 220 EGP, and two pre-existing Star TSP100III print jobs
-  (one automatic pending attempt 0; one manual processing attempt 1). The draft
+  two-line draft for 220 EGP, three confirmed bookings with no zero-value
+  quote, and two pre-existing Star TSP100III print jobs (one automatic pending
+  attempt 0; one manual processing attempt 1). The draft
   and both print jobs were left untouched; no retry, redirect, or paper output
   was initiated.
 - One owner reports-screen PDF click and one existing-invoice PDF click were
