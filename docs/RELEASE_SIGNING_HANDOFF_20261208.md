@@ -58,8 +58,8 @@ do not send them in chat or commit them:
   profile UI. The cashier POS is also open. The five-role observation began at
   2026-12-08 15:34:21 UTC and is still running; do not mark it passed until a
   direct observation at or after 16:34:21 UTC.
-- Actual system-created source records and authenticated sessions for the
-  eleven document/session-gated acceptance groups listed in
+- Actual system-created source records and authenticated sessions for the ten
+  remaining document/session-gated acceptance groups listed in
   `QA_FINAL_READINESS_20261206.md`.
 - Owner-managed Android and Apple signing credentials/profiles, and an explicit
   final production build/release approval.

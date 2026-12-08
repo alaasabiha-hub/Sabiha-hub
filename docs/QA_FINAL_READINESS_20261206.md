@@ -82,10 +82,14 @@ release.
   signed for distribution, or published. Android signing keystore and Apple
   provisioning/signing remain owner-controlled prerequisites.
 
-## Acceptance cases still requiring real QA records/sessions
+## Fixture-gated Flutter skips (13)
 
-The 13 skips are not passes. They require documents created through the
-application's authenticated QA flows, not fabricated invoice JSON:
+The full local Flutter run still reports 13 skipped test cases. That count is a
+test-harness result and is not the same as the operational acceptance-group
+count: later dated UI follow-ups below document actual acceptance checks completed
+from the live QA application. The skips remain skips in that local run; no mock
+fixture was used to rewrite the result. They require authenticated system-created
+records or output paths, not fabricated invoice JSON:
 
 1. Actual zero-value visit PDF.
 2. Live Sabiha AI evidence response saved through authenticated QA Edge.
@@ -455,3 +459,23 @@ paper job should be sent while the printer is unavailable.
   observed; controls briefly disabled and returned, but no new file appeared in
   Downloads. These attempts are **not counted as successful exports** and do not
   close the artifact acceptance cases.
+
+
+## Follow-up — authenticated owner evidence Edge response (2026-12-08)
+
+- While the five-role timer was running, the authenticated owner opened Sabiha AI
+  → Owner evidence overview and requested the supported “Business summary”
+  response. The UI returned bounded facts from the QA `business_invoices`,
+  `business_payment_events`, `bookings`, `business_catalog_items`,
+  `employee_service_reviews`, `business_loyalty_transactions`,
+  `business_coupon_redemptions`, and `business_offers` sources. Source names,
+  evidence counts, period, and current-snapshot caveats were displayed in the
+  response. This is a positive authenticated Edge path check.
+- Source review of `owner-evidence-advisor/free_assistant.ts` confirms the answer
+  is produced by fixed evidence templates; the handler has no model/provider
+  call. No paid service was invoked, and no QA business data was changed. This
+  closes the corresponding live Sabiha AI evidence-response acceptance group.
+- Operational acceptance groups remaining: **10**, excluding the 60-minute
+  session observation still in progress. The local Flutter suite remains
+  **1,277 passed / 13 skipped / 0 failed**; the live UI check does not change
+  that test-run count.
