@@ -1,8 +1,12 @@
-# QA final readiness notes — 2026-12-06
+# QA final readiness notes — updated 2026-12-08
 
 This note records the final local/QA checks for the current Sabiha Hub work. It
 does not authorize a production change, ETA activation, paid service, or public
 release.
+
+The report is chronological: dated follow-ups supersede earlier status
+statements. The latest five-role session result, security findings, and remaining
+acceptance blockers are recorded at the end.
 
 ## Supabase QA findings
 
@@ -16,7 +20,9 @@ release.
   the 8 Auth RLS init-plan findings and 14 multiple-permissive-policy findings
   were cleared. Local migration replay and the 164-scenario database
   integration suite both passed.
-- Supabase still reports 30 authenticated-callable `SECURITY DEFINER` RPCs.
+- As of the 2026-12-06 review, Supabase reported 30 authenticated-callable
+  `SECURITY DEFINER` RPCs. The 2026-12-08 recheck below identifies the current
+  set of 31.
   Review found all 30 have a pinned `search_path`, none are executable by
   `anon`, and each references authenticated identity or an internal
   authorization helper. They remain callable by `authenticated` because the
