@@ -572,3 +572,45 @@ the movement chain has no breaks and no current-stock mismatch items. There are
 no current refund events, loyalty transactions, or coupon redemptions. These
 counts show current ledger consistency; they do not substitute for the ten
 missing source-document workflows.
+
+## Follow-up — final acceptance and reconciliation (2026-12-08 17:16 UTC)
+
+- Rechecked the hosted QA project identity and state: `sabiha-hub-qa`
+  (`aspijgoujajgyfgvdcav`), `ACTIVE_HEALTHY`.
+- Reconciled the owner report for its selected Cairo-local period
+  (2026-12-01 through 2026-12-09) against read-only database aggregates. The UI
+  shows 6 invoices, 500.00 EGP gross, 499.00 EGP net/collected, and 1.00 EGP
+  discount. The database shows those six period invoices have 499.00 EGP net
+  totals plus the 1.00 EGP discount (500.00 EGP gross), exactly 6 sale events
+  totaling 499.00 EGP. The remaining 3 invoices are dated 2026-11-29/30 and
+  total 250.00 EGP; adding them reconciles the all-date QA totals of 9 active
+  invoices and 749.00 EGP net sales/payment events. Across all 9 invoices each
+  has exactly one sale event, with no amount mismatch. This explains the
+  dashboard-versus-all-date difference; it is not evidence of missing or
+  duplicate payment.
+- Re-read the existing print-job queue without retrying, redirecting, deleting,
+  or sending output. It contains 1 automatic pending job (attempt 0), 6
+  automatic submitted jobs (attempt 1), and 34 manual jobs (1 processing, 1
+  submitted non-reprint, and 32 submitted reprints). This acceptance pass
+  created no print job. `submitted` is a queue state, not proof of physical
+  printing; no physical printer was available, so the queue remains untouched.
+- Reopened the owner loyalty page: its current explanatory notice says that
+  editing policy does not enable the spending path; the owner reward issuer
+  states public spending/new issuance is disabled. No policy, runtime flag,
+  customer balance, or ledger was changed. Therefore the zero-value visit and
+  typed-reward document groups cannot be completed through the present UI.
+- Reopened the owner report page and invoked PDF export once. The control
+  returned to its normal enabled state, but no report file appeared in the
+  user's Downloads and no artifact was available to inspect. The browser plugin
+  triggers a download and returns no file path by design; the current UI run
+  therefore cannot prove that a saved artifact reached the user. Report PDF/
+  Excel artifact acceptance remains open; do not mark it passed.
+- The other nine document/session-gated groups remain open for the source-record,
+  permission, reward-runtime, or local-auth prerequisites enumerated above.
+  No sale, payment, refund, return, reward issuance, permission change, or print
+  retry was used to manufacture source data during this follow-up.
+- The integration branch and source state did not change during this pass.
+  Flutter analysis and the 1,277 passed / 13 skipped / 0 failed full-suite
+  evidence remain from the previously documented run; no code was changed, so
+  the suite was not rerun. Production, `main`, ETA, printer configuration, and
+  app signing were untouched.
