@@ -1403,6 +1403,37 @@ await test('approval-only PIN stays out of cashier login and cannot issue a cash
  assert.equal(blockedQuote.can_issue,false);assert.equal(blockedQuote.inventory_policy,'block');
  await identity(owner,'authenticated');
  await scalar('select public.save_inventory_sale_policy(gen_random_uuid(),$1,\'allow\')',[vatBranch]);
+ // Keep the inventory state tables private even if a future grant is added.
+ // The approved SECURITY DEFINER paths remain functional as owner/cashier.
+ for(const table of ['branch_inventory_sale_policies','branch_inventory_sale_policy_requests']){
+  assert.equal(await scalar('select relrowsecurity from pg_class where oid=$1::regclass',[`private.${table}`]),true,
+   `${table} must have RLS enabled`);
+  assert.equal(Number(await scalar(`select count(*) from pg_policies where schemaname='private' and tablename=$1 and policyname like '%deny_direct_access'`,[table])),1,
+   `${table} must have an explicit deny-direct policy`);
+  for(const role of ['anon','authenticated','service_role']){
+   for(const privilege of ['select','insert','update','delete']){
+    assert.equal(await scalar('select has_table_privilege($1,$2,$3)',[role,`private.${table}`,privilege]),false,
+     `${role} must not have direct ${privilege} on private.${table}`);
+   }
+  }
+ }
+ await identity(terminalAuth,'authenticated');
+ await db.exec('savepoint inventory_policy_direct_read_denial');
+ try {
+  await assert.rejects(()=>db.query('select policy from private.branch_inventory_sale_policies'),/permission denied/i,
+   'cashier JWT cannot read private inventory policy state directly');
+ } finally {
+  await db.exec('rollback to inventory_policy_direct_read_denial');
+  await db.exec('release inventory_policy_direct_read_denial');
+ }
+ const rlsProtectedQuote=await scalar("select public.quote_cashier_cart_reviewed($1,$2::jsonb,'fixed',0)",[
+  vatBranch,JSON.stringify([{item_id:deficitProduct,quantity:1,staff_ids:[]}]),
+ ]);
+ assert.equal(rlsProtectedQuote.inventory_policy,'allow',
+  'cashier still reaches the policy through the approved server function after RLS is enabled');
+ await identity(owner,'authenticated');
+ const rlsProtectedPolicy=await scalar('select public.get_inventory_sale_policy($1)',[vatBranch]);
+ assert.equal(rlsProtectedPolicy.policy,'allow','owner read RPC still works through the security-definer boundary');
  await identity(owner,'postgres');
  await db.query('update public.business_catalog_items set price=180 where item_id=$1',[vatProduct]);
  // Marketing coupons run inside the authorized cashier path. The customer is
