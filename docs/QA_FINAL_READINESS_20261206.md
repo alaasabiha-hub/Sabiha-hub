@@ -386,8 +386,8 @@ paper job should be sent while the printer is unavailable.
 - The owner-confirmed QA invoice `SH-INV-000008` was read back: exactly one
   active product invoice for 34 EGP with a 1 EGP discount, one cash sale event
   totaling 34 EGP, one cashier posting, one manager-approved discount audit,
-  and one stock movement. It was a product sale with no vehicle fields and no
-  assigned service workers. Stock was already at -2 and became -3; this
+  and one stock movement. It was a product sale without a customer, vehicle,
+  or assigned service workers. Stock was already at -2 and became -3; this
   confirms the configured negative-stock sale path, but is not an isolated
   zero-stock checkout. Exactly one automatic print job exists (`submitted`, one
   attempt, not a reprint); this records queueing only and does not prove physical
