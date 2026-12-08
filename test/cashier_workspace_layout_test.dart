@@ -36,4 +36,32 @@ void main() {
 
     expect(find.text('ticket-content'), findsOneWidget);
   });
+
+  testWidgets('restored draft opens directly on the current ticket pane', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(720, 1280);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CashierWorkspaceLayout(
+            initialIndex: 1,
+            children: const [
+              Text('catalog-content'),
+              Divider(key: ValueKey('pos_draft_divider')),
+              Text('ticket-content'),
+            ],
+          ),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('ticket-content'), findsOneWidget);
+    expect(find.text('catalog-content'), findsNothing);
+  });
 }

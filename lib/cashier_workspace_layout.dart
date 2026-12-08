@@ -7,8 +7,13 @@ import 'package:flutter/material.dart';
 /// touch devices switch between those panes without producing one very long
 /// mixed page.
 class CashierWorkspaceLayout extends StatefulWidget {
-  const CashierWorkspaceLayout({super.key, required this.children});
+  const CashierWorkspaceLayout({
+    super.key,
+    required this.children,
+    this.initialIndex = 0,
+  });
   final List<Widget> children;
+  final int initialIndex;
 
   @override
   State<CashierWorkspaceLayout> createState() => CashierWorkspaceLayoutState();
@@ -25,7 +30,17 @@ class CashierWorkspaceLayoutState extends State<CashierWorkspaceLayout>
   static const blue = CashierWorkspaceLayout.blue;
   static const silver = CashierWorkspaceLayout.silver;
   static const gold = CashierWorkspaceLayout.gold;
-  late final TabController _tabs = TabController(length: 2, vsync: this);
+  late final TabController _tabs;
+
+  @override
+  void initState() {
+    super.initState();
+    _tabs = TabController(
+      length: 2,
+      initialIndex: widget.initialIndex.clamp(0, 1).toInt(),
+      vsync: this,
+    );
+  }
 
   /// Moves the compact cashier workspace to its ticket pane before a parent
   /// action tries to reveal controls that are lazily built in that pane.

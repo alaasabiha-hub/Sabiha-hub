@@ -3410,6 +3410,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
           )
         : CashierWorkspaceLayout(
             key: workspaceLayoutKey,
+            initialIndex: widget.initialDraftId == null ? 0 : 1,
             children: [
               Text(
                 t(

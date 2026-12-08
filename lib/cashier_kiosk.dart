@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'app_config.dart';
@@ -315,6 +316,7 @@ class _CashierKioskStartupState extends State<CashierKioskStartup> {
     return CashierKioskSession(
       key: ValueKey('${contextData['terminal_id']}:$branch'),
       client: widget.client,
+      terminalId: contextData['terminal_id'].toString(),
       branch: branch,
       deviceLabel:
           contextData['device_label']?.toString() ?? 'Cashier terminal',
@@ -672,10 +674,59 @@ class _CashierPairingRequestException implements Exception {
   final String message;
 }
 
+/// Stores only the reference to a server-side cashier draft. Draft contents,
+/// prices, identity and payment state are never stored on this device. The
+/// server's reviewed-draft RPC rechecks branch, PIN session and permissions
+/// before any saved order is restored.
+class CashierActiveDraftReferenceStore {
+  CashierActiveDraftReferenceStore({
+    required this.terminalId,
+    required this.branchId,
+  }) {
+    if (!_uuid.hasMatch(terminalId) || !_uuid.hasMatch(branchId)) {
+      throw ArgumentError('Invalid cashier terminal context');
+    }
+  }
+
+  static final RegExp _uuid = RegExp(
+    r'^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[1-8][0-9a-fA-F]{3}-[89abAB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$',
+  );
+
+  final String terminalId;
+  final String branchId;
+
+  String get preferenceKey =>
+      'cashier_active_draft_v1_${terminalId.toLowerCase()}_${branchId.toLowerCase()}';
+
+  Future<String?> read() async {
+    final preferences = await SharedPreferences.getInstance();
+    final value = preferences.getString(preferenceKey);
+    if (value == null) return null;
+    if (_uuid.hasMatch(value)) return value;
+    await preferences.remove(preferenceKey);
+    return null;
+  }
+
+  Future<void> write(String? draftId) async {
+    final preferences = await SharedPreferences.getInstance();
+    if (draftId == null) {
+      await preferences.remove(preferenceKey);
+      return;
+    }
+    if (!_uuid.hasMatch(draftId)) {
+      throw ArgumentError('Invalid cashier draft reference');
+    }
+    if (!await preferences.setString(preferenceKey, draftId)) {
+      throw StateError('Cashier draft reference could not be saved');
+    }
+  }
+}
+
 class CashierKioskSession extends StatefulWidget {
   const CashierKioskSession({
     super.key,
     required this.client,
+    required this.terminalId,
     required this.branch,
     required this.deviceLabel,
     required this.idleTimeout,
@@ -683,6 +734,7 @@ class CashierKioskSession extends StatefulWidget {
     this.onLanguageChanged,
   });
   final SupabaseClient client;
+  final String terminalId;
   final String branch;
   final String deviceLabel;
   final Duration? idleTimeout;
@@ -704,8 +756,16 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   Duration? _effectiveIdleTimeout;
   String? cashierName;
   String? activeDraftId;
+  late Future<void> _activeDraftReferenceReady;
+  Future<void> _activeDraftReferenceWrites = Future<void>.value();
   String? error;
   String? shiftGateReason;
+
+  CashierActiveDraftReferenceStore get _activeDraftReferenceStore =>
+      CashierActiveDraftReferenceStore(
+        terminalId: widget.terminalId,
+        branchId: widget.branch,
+      );
 
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String a, String e) => ar ? a : e;
@@ -752,8 +812,32 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   void initState() {
     super.initState();
     _effectiveIdleTimeout = widget.idleTimeout;
+    _activeDraftReferenceReady = _loadActiveDraftReference();
     _resetIdleTimer();
     _scheduleAccessCheck();
+  }
+
+  Future<void> _loadActiveDraftReference() async {
+    try {
+      activeDraftId = await _activeDraftReferenceStore.read();
+    } catch (_) {
+      // Local storage contains only a draft UUID. If it is unavailable, the
+      // server-side open-drafts list remains the recovery path.
+      activeDraftId = null;
+    }
+  }
+
+  void _rememberActiveDraftReference(String? draftId) {
+    if (!mounted || activeDraftId == draftId) return;
+    setState(() => activeDraftId = draftId);
+    _activeDraftReferenceWrites = _activeDraftReferenceWrites.then((_) async {
+      try {
+        await _activeDraftReferenceStore.write(draftId);
+      } catch (_) {
+        // Never block checkout or erase the server-side draft when device
+        // storage is temporarily unavailable.
+      }
+    });
   }
 
   void _scheduleAccessCheck() {
@@ -949,6 +1033,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
           .eq('cashier_id', actor)
           .eq('status', 'open')
           .limit(2);
+      await _activeDraftReferenceReady;
       if (!mounted || locked || widget.client.auth.currentUser?.id != actor) {
         return false;
       }
@@ -1165,10 +1250,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
               branch: widget.branch,
               onLock: _lock,
               initialDraftId: activeDraftId,
-              onPersistedDraftChanged: (draftId) {
-                if (!mounted || activeDraftId == draftId) return;
-                setState(() => activeDraftId = draftId);
-              },
+              onPersistedDraftChanged: _rememberActiveDraftReference,
               onPinSessionRejected: _lock,
               cashierName: cashierName,
               onLanguageChanged: widget.onLanguageChanged,

@@ -33,7 +33,7 @@ print('Building isolated QA cashier kiosk only.')
 PY
 curl -fsS --max-time 10 "$INVOICE_ORIGIN/portal.js" | rg -q 'resolve_invoice_document'
 cd "$ROOT_DIR"
-flutter build web --release \
+flutter build web --release --no-wasm-dry-run \
   --dart-define-from-file="$QA_DEFINES" \
   --dart-define=CASHIER_KIOSK_MODE=true \
   --dart-define="INVOICE_PORTAL_ORIGIN=$INVOICE_ORIGIN" \
