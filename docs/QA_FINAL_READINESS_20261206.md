@@ -363,3 +363,42 @@ paper job should be sent while the printer is unavailable.
   cross-role session exercise and physical Star printer check remain separate
   operational validations. Android/iOS store signing requires owner-managed
   credentials and profiles.
+
+## Follow-up — discounted cashier checkout on hosted QA (2026-12-08)
+
+- Root cause: the hosted QA request returned SQLSTATE `42501` because the cash
+  checkout revalidated the saved discounted quote after the short-lived PIN
+  challenge had expired. The one-time manager approval had been consumed and
+  was audited against the saved quote, but checkout did not restore that exact
+  approval context before issuing the invoice. The rejected request produced
+  no invoice or payment.
+- Added `20261208114500_cashier_checkout_preserve_manager_discount.sql` to
+  restore the consumed approval only when the authenticated cashier, branch,
+  draft/version, approval audit, manager, discount fields/reason, and item hash
+  match. The function clears any prior transaction context first and retains
+  the existing PIN, role, and one-time approval checks. Applied this migration
+  to the isolated hosted QA project only.
+- The cashier now distinguishes an explicit discount rejection from an
+  uncertain request result. For an uncertain result, it directs the operator
+  to check the invoice/payment status before retrying instead of claiming no
+  payment was recorded. The kiosk was rebuilt as `r5` and the stable QA URL on
+  port 8768 was switched to that build.
+- The owner-confirmed QA invoice `SH-INV-000008` was read back: exactly one
+  active product invoice for 34 EGP with a 1 EGP discount, one cash sale event
+  totaling 34 EGP, one cashier posting, one manager-approved discount audit,
+  and one stock movement. It was a product sale with no vehicle fields and no
+  assigned service workers. Stock was already at -2 and became -3; this
+  confirms the configured negative-stock sale path, but is not an isolated
+  zero-stock checkout. Exactly one automatic print job exists (`submitted`, one
+  attempt, not a reprint); this records queueing only and does not prove physical
+  output. The cashier UI showed the invoice summary and a new empty order.
+- Final targeted verification: database integration **164/164**; cashier
+  Flutter tests **97/97**; targeted Flutter analysis clean; QA web build passed
+  and HTTP 200 readback confirmed the new bundle. No additional payment,
+  physical print, production change, ETA call, `main` merge, or release was
+  performed as part of this follow-up.
+- The other 11 previously skipped operational acceptance groups and the
+  simultaneous 60-minute session run are still open. They require real QA
+  source documents or independently authenticated owner/manager/employee/
+  customer sessions. Device printing and Android/iOS signing remain external
+  prerequisites; do not mark them passed based on this checkout.
