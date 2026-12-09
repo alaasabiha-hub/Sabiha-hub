@@ -727,9 +727,15 @@ class CashierActiveDraftReferenceStore {
 
   String get preferenceKey =>
       'cashier_active_draft_v1_${terminalId.toLowerCase()}_${branchId.toLowerCase()}';
+  String get clearedKey =>
+      'cashier_active_draft_cleared_v1_${terminalId.toLowerCase()}_${branchId.toLowerCase()}';
 
   Future<String?> read() async {
     final preferences = await SharedPreferences.getInstance();
+    // Keep an explicit tombstone for "start a new ticket". If an older
+    // callback or another tab races with removal of the UUID, the tombstone
+    // still prevents a stale order from becoming the active ticket at restart.
+    if (preferences.getBool(clearedKey) == true) return null;
     final value = preferences.getString(preferenceKey);
     if (value == null) return null;
     if (_uuid.hasMatch(value)) return value;
@@ -740,6 +746,9 @@ class CashierActiveDraftReferenceStore {
   Future<void> write(String? draftId) async {
     final preferences = await SharedPreferences.getInstance();
     if (draftId == null) {
+      if (!await preferences.setBool(clearedKey, true)) {
+        throw StateError('Cashier active draft clear could not be saved');
+      }
       await preferences.remove(preferenceKey);
       return;
     }
@@ -749,6 +758,7 @@ class CashierActiveDraftReferenceStore {
     if (!await preferences.setString(preferenceKey, draftId)) {
       throw StateError('Cashier draft reference could not be saved');
     }
+    await preferences.remove(clearedKey);
   }
 }
 
@@ -970,9 +980,9 @@ class _CashierKioskSessionState extends State<CashierKioskSession>
     }
   }
 
-  void _rememberActiveDraftReference(String? draftId) {
-    if (!mounted || activeDraftId == draftId) return;
-    setState(() => activeDraftId = draftId);
+  Future<void> _rememberActiveDraftReference(String? draftId) async {
+    if (!mounted) return;
+    if (activeDraftId != draftId) setState(() => activeDraftId = draftId);
     _activeDraftReferenceWrites = _activeDraftReferenceWrites.then((_) async {
       try {
         await _activeDraftReferenceStore.write(draftId);
@@ -981,6 +991,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession>
         // storage is temporarily unavailable.
       }
     });
+    await _activeDraftReferenceWrites;
   }
 
   void _scheduleAccessCheck() {

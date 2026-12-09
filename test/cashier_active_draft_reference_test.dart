@@ -47,6 +47,11 @@ void main() {
       await store.write(null);
 
       expect(await store.read(), isNull);
+      // Even if a stale writer leaves the former UUID behind, the clear
+      // tombstone keeps it from being reactivated after a restart.
+      final preferences = await SharedPreferences.getInstance();
+      await preferences.setString(store.preferenceKey, draftA);
+      expect(await store.read(), isNull);
     },
   );
 

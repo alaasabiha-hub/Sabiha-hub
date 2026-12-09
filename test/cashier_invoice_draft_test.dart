@@ -803,7 +803,7 @@ Future<void> mount(
   bool useTouchTabs = false,
   Duration catalogRefreshInterval = const Duration(minutes: 2),
   Future<void> Function()? onOpenServiceQueue,
-  ValueChanged<String?>? onPersistedDraftChanged,
+  FutureOr<void> Function(String?)? onPersistedDraftChanged,
   VoidCallback? onPinSessionRejected,
 }) async {
   // The suite below checks ticket mutations without exercising pane
@@ -2166,6 +2166,50 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets(
+    'starting without a draft id opens a blank ticket and never restores latest draft',
+    (tester) async {
+      final g = Gateway()..recoverEmptyDraft = true;
+      await mount(tester, g, 'en', 390);
+
+      expect(g.calls, contains('get_cashier_reviewed_context'));
+      expect(g.calls, isNot(contains('get_cashier_reviewed_draft')));
+      expect(find.byKey(ValueKey('quantity-$product')), findsNothing);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets('new ticket waits until the active draft reference is cleared', (
+    tester,
+  ) async {
+    const persistedDraft = '70000000-0000-4000-8000-000000000002';
+    final g = Gateway()..recoverEmptyDraft = true;
+    final clearing = Completer<void>();
+    var clearingStarted = false;
+    await mount(
+      tester,
+      g,
+      'en',
+      390,
+      initialDraftId: persistedDraft,
+      onPersistedDraftChanged: (id) async {
+        if (id == null) {
+          clearingStarted = true;
+          await clearing.future;
+        }
+      },
+    );
+
+    await tester.tap(find.byKey(const ValueKey('cashier_new_order_action')));
+    await tester.pump();
+    expect(clearingStarted, isTrue);
+    expect(find.byKey(ValueKey('quantity-$product')), findsNothing);
+    clearing.complete();
+    await tester.pumpAndSettle();
+    expect(find.byKey(ValueKey('quantity-$product')), findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
     'cashier can add service directly and choose a class without customer or car',

@@ -465,7 +465,7 @@ class CashierInvoiceDraftScreen extends StatefulWidget {
   final String branch;
   final VoidCallback? onLock;
   final String? initialDraftId;
-  final ValueChanged<String?>? onPersistedDraftChanged;
+  final FutureOr<void> Function(String?)? onPersistedDraftChanged;
   final VoidCallback? onPinSessionRejected;
   final ValueChanged<String>? onPinSessionRenewed;
   final String? cashierName;
@@ -1050,7 +1050,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
         throw StateError('Invalid empty draft cancellation receipt');
       }
       if (!active || !mounted) return;
-      widget.onPersistedDraftChanged?.call(null);
+      await widget.onPersistedDraftChanged?.call(null);
       setState(() {
         draft = newOrderRequestId();
         version = 0;
@@ -1093,8 +1093,8 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
   }
 
   String money(dynamic n) => n is num ? n.toStringAsFixed(2) : '—';
-  void rememberPersistedDraft() {
-    if (version > 0) widget.onPersistedDraftChanged?.call(draft);
+  Future<void> rememberPersistedDraft() async {
+    if (version > 0) await widget.onPersistedDraftChanged?.call(draft);
   }
 
   bool get quoteIssueAllowed => reviewedCashierQuoteReadyToIssue(quote);
@@ -1679,7 +1679,11 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       vehicleClasses = List<Map<String, dynamic>>.from(
         classResult['classes'] as List? ?? const [],
       );
-      if (recover) {
+      // A null id means the cashier explicitly started a fresh ticket. Do not
+      // ask the server for "the latest" draft here: after refresh this could
+      // silently resurrect an unrelated draft (or an issued invoice). Draft
+      // recovery is explicit through the persisted id or the open-drafts list.
+      if (recover && widget.initialDraftId != null) {
         final saved = await widget.gateway.call('get_cashier_reviewed_draft', {
           'p_branch': widget.branch,
           'p_draft': widget.initialDraftId,
@@ -1696,7 +1700,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
           version = saved['version'] as int;
           issued = savedState == 'issued';
           issuedPaymentStatus = saved['payment_status']?.toString();
-          rememberPersistedDraft();
+          await rememberPersistedDraft();
           quote = Map<String, dynamic>.from(saved['quote'] as Map);
           saveNotice = issued
               ? t(
@@ -2078,7 +2082,8 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       ),
     );
     if (!mounted || !active || id == null) return;
-    widget.onPersistedDraftChanged?.call(id);
+    await widget.onPersistedDraftChanged?.call(id);
+    if (!mounted || !active) return;
     await Navigator.of(context).push(
       MaterialPageRoute(
         builder: (_) => CashierInvoiceDraftScreen(
@@ -2106,7 +2111,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       c.dispose();
     }
     quantities.clear();
-    widget.onPersistedDraftChanged?.call(null);
+    await widget.onPersistedDraftChanged?.call(null);
     setState(() {
       cart.clear();
       draft = newOrderRequestId();
@@ -2248,7 +2253,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
         dirty = false;
         pending = null;
         pendingSaveRpc = null;
-        rememberPersistedDraft();
+        await rememberPersistedDraft();
         saveNotice = t(
           'حُفظت المسودة الأولية $draft — الإصدار $version. ${pendingStockShortage ? 'الكمية تتجاوز المخزون المتاح.' : 'التصنيف الضريبي بانتظار الاعتماد.'} لا توجد فاتورة أو دفعة.',
           'Preliminary draft $draft saved — version $version. ${pendingStockShortage ? 'Quantity exceeds available stock.' : 'Tax classification is awaiting approval.'} No invoice or payment exists.',
@@ -2306,7 +2311,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       catalogueOriginalPrices.clear();
       pending = null;
       pendingSaveRpc = null;
-      rememberPersistedDraft();
+      await rememberPersistedDraft();
       saveNotice = t(
         'حُفظت المسودة $draft — الإصدار $version. الحالة: مفتوحة، ولا يوجد دفع مسجل.',
         'Draft $draft saved — version $version. Status: open; no payment recorded.',
@@ -3083,7 +3088,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       discount.text = '${result['discount_amount'] ?? 0}';
       discountReason.clear();
       dirty = false;
-      rememberPersistedDraft();
+      await rememberPersistedDraft();
       saveNotice = code == null
           ? t(
               'أزيل الكوبون وأعيد حساب الإجمالي من الخادم.',
