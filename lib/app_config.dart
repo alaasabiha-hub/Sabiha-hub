@@ -16,6 +16,9 @@ class AppConfig {
     'ALLOW_REMOTE_STAGING',
     defaultValue: false,
   );
+  static const productionProjectRef = String.fromEnvironment(
+    'SUPABASE_PRODUCTION_PROJECT_REF',
+  );
 
   /// Opt-in routing for the isolated QA cashier ledger. This must remain
   /// disabled unless the build targets the dedicated QA Supabase project.
@@ -165,12 +168,16 @@ class AppConfig {
   static bool cashierKioskEnvironmentAllowedFor({
     String url = supabaseUrl,
     String appEnvironment = environment,
+    String productionRef = productionProjectRef,
   }) {
     if (isQaStagingFor(url: url, appEnvironment: appEnvironment)) return true;
     final uri = Uri.tryParse(url);
-    return appEnvironment == 'local' &&
-        uri?.scheme == 'http' &&
-        _localSupabaseHosts.contains(uri?.host.toLowerCase());
+    if (appEnvironment == 'local') {
+      return uri?.scheme == 'http' &&
+          _localSupabaseHosts.contains(uri?.host.toLowerCase());
+    }
+    return appEnvironment == 'production' &&
+        _matchesProductionProject(uri, productionRef);
   }
 
   static bool qaPosSimulationEnabledFor({
@@ -189,6 +196,7 @@ class AppConfig {
     String key = supabasePublishableKey,
     String appEnvironment = environment,
     bool remoteStagingAllowed = allowRemoteStaging,
+    String productionRef = productionProjectRef,
   }) {
     final uri = Uri.tryParse(url);
     const localHosts = _localSupabaseHosts;
@@ -212,6 +220,10 @@ class AppConfig {
           localHosts.contains(uri.host)) {
         return 'نسخة Staging تتطلب عنوان QA بعيدًا ومصرحًا به.';
       }
+    } else if (appEnvironment == 'production') {
+      if (!_matchesProductionProject(uri, productionRef)) {
+        return 'إعداد Production يتطلب رابط HTTPS مطابقًا لمعرّف مشروع الإنتاج، ولا يقبل مشروع QA.';
+      }
     } else {
       return 'بيئة التطبيق غير معروفة؛ تم إيقاف الاتصال بقاعدة البيانات.';
     }
@@ -219,16 +231,23 @@ class AppConfig {
         !cashierKioskEnvironmentAllowedFor(
           url: url,
           appEnvironment: appEnvironment,
+          productionRef: productionRef,
         )) {
-      return 'وضع جهاز الكاشير مفعّل لنسخة QA المعزولة فقط.';
+      return 'عنوان قاعدة البيانات غير مصرح به لوضع جهاز الكاشير.';
     }
     if (key.trim().isEmpty) {
-      return appEnvironment == 'staging'
-          ? 'أضف مفتاح Supabase Publishable الخاص ببيئة QA.'
-          : 'أضف مفتاح Supabase المحلي إلى إعدادات التشغيل.';
+      return switch (appEnvironment) {
+        'staging' => 'أضف مفتاح Supabase Publishable الخاص ببيئة QA.',
+        'production' =>
+          'أضف مفتاح Supabase Publishable الخاص ببيئة Production.',
+        _ => 'أضف مفتاح Supabase المحلي إلى إعدادات التشغيل.',
+      };
     }
     if (appEnvironment == 'staging' && !_isPublishableClientKey(key)) {
       return 'استخدم مفتاح QA العام فقط؛ مفاتيح الخدمة مرفوضة.';
+    }
+    if (appEnvironment == 'production' && !_isPublishableClientKey(key)) {
+      return 'استخدم مفتاح Supabase العام للإنتاج فقط؛ مفاتيح الخدمة مرفوضة.';
     }
     final segments = key.split('.');
     if (segments.length == 3) {
@@ -247,6 +266,21 @@ class AppConfig {
       return 'استخدم مفتاح العميل العام فقط في التطبيق.';
     }
     return null;
+  }
+
+  static bool _matchesProductionProject(Uri? uri, String projectRef) {
+    if (uri == null ||
+        !RegExp(r'^[a-z0-9]{20}$').hasMatch(projectRef) ||
+        projectRef == _qaProjectHost.split('.').first) {
+      return false;
+    }
+    return uri.scheme == 'https' &&
+        uri.host.toLowerCase() == '$projectRef.supabase.co' &&
+        uri.userInfo.isEmpty &&
+        !uri.hasPort &&
+        (uri.path.isEmpty || uri.path == '/') &&
+        !uri.hasQuery &&
+        !uri.hasFragment;
   }
 
   static bool _isPublishableClientKey(String key) {
