@@ -272,6 +272,62 @@ void main() {
       isNotNull,
     );
   });
+  test('production requires a matching non-QA Supabase project ref', () {
+    const productionRef = 'bcd234567890abcdef12';
+    const productionUrl = 'https://bcd234567890abcdef12.supabase.co';
+    expect(
+      AppConfig.validate(
+        url: productionUrl,
+        key: 'sb_publishable_production',
+        appEnvironment: 'production',
+        productionRef: productionRef,
+      ),
+      isNull,
+    );
+    expect(
+      AppConfig.validate(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        key: 'sb_publishable_qa',
+        appEnvironment: 'production',
+        productionRef: 'aspijgoujajgyfgvdcav',
+      ),
+      isNotNull,
+    );
+    expect(
+      AppConfig.validate(
+        url: productionUrl,
+        key: 'sb_publishable_production',
+        appEnvironment: 'production',
+        productionRef: 'a9876543210fedcba123',
+      ),
+      isNotNull,
+    );
+    expect(
+      AppConfig.validate(
+        url: productionUrl,
+        key: 'sb_secret_production',
+        appEnvironment: 'production',
+        productionRef: productionRef,
+      ),
+      isNotNull,
+    );
+    expect(
+      AppConfig.cashierKioskEnvironmentAllowedFor(
+        url: productionUrl,
+        appEnvironment: 'production',
+        productionRef: productionRef,
+      ),
+      isTrue,
+    );
+    expect(
+      AppConfig.cashierKioskEnvironmentAllowedFor(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        appEnvironment: 'production',
+        productionRef: 'aspijgoujajgyfgvdcav',
+      ),
+      isFalse,
+    );
+  });
   test('past appointments are rejected but later appointments accepted', () {
     final now = DateTime(2026, 11, 12, 15, 30);
     expect(isFutureBooking(now, 15, 29, now), isFalse);
