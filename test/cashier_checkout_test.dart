@@ -9,7 +9,8 @@ import 'package:supabase_flutter/supabase_flutter.dart' show PostgrestException;
 import 'package:sabiha_hub/cashier_checkout.dart';
 import 'package:sabiha_hub/cashier_invoice_draft.dart';
 
-class CheckoutGateway implements CashierCartGateway {
+class CheckoutGateway
+    implements CashierCartGateway, CashierCheckoutSessionGateway {
   bool live = true, issued = false, paid = false, partial = false, lose = false;
   bool mixedPayment = false;
   bool includeCurrentShift = true;
@@ -42,6 +43,8 @@ class CheckoutGateway implements CashierCartGateway {
   Map<String, dynamic>? lastCheckoutReceipt;
   Object? afterReceiptFailure, beforeReceiptFailure;
   Object? checkoutReadFailure;
+  Object? pinSessionPreflightFailure;
+  int pinSessionPreflights = 0;
   Object? issueFailure;
   final changed = StreamController<void>.broadcast();
   final mutations = <Map<String, dynamic>>[];
@@ -50,6 +53,15 @@ class CheckoutGateway implements CashierCartGateway {
   bool get current => live;
   @override
   Stream<void> get changes => changed.stream;
+
+  @override
+  Future<void> ensureCashierPinSession(String branch) async {
+    pinSessionPreflights++;
+    if (pinSessionPreflightFailure != null) {
+      throw pinSessionPreflightFailure!;
+    }
+  }
+
   @override
   Future<Map<String, dynamic>> call(
     String name,
@@ -520,6 +532,14 @@ void main() {
       '100',
     );
     await tester.pumpAndSettle();
+    final semantics = tester.ensureSemantics();
+    expect(
+      tester
+          .getSemantics(find.byKey(const ValueKey('checkout_new_cash_tender')))
+          .value,
+      '100',
+    );
+    semantics.dispose();
     expect(
       find.textContaining('Change for customer: 65.00 EGP'),
       findsOneWidget,
@@ -1336,6 +1356,38 @@ void main() {
       expect(tester.takeException(), isNull);
     },
   );
+
+  testWidgets('Expired cashier PIN is surfaced before invoice or payment RPC', (
+    tester,
+  ) async {
+    final g = CheckoutGateway()
+      ..pinSessionPreflightFailure = const PostgrestException(
+        message: 'Cashier PIN session expired or invalid',
+        code: '42501',
+      );
+    var pinRejected = false;
+    await mount(
+      tester,
+      g,
+      'en',
+      390,
+      pinSessionRejected: () => pinRejected = true,
+      compactPayment: true,
+    );
+    await tester.enterText(
+      find.byKey(const ValueKey('checkout_new_cash_tender')),
+      '150',
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('cashier_payment_confirm')));
+    await tester.pumpAndSettle();
+
+    expect(g.pinSessionPreflights, 1);
+    expect(g.mutations, isEmpty);
+    expect(g.cashLedgerEntries, 0);
+    expect(pinRejected, isTrue);
+    expect(tester.takeException(), isNull);
+  });
 
   for (final lang in ['ar', 'en']) {
     testWidgets('Checkout shift uses localized date and time $lang', (

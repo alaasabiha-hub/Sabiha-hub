@@ -31,7 +31,7 @@ void main() {
   });
 
   test('cashier PIN renewal runs before the server session expires', () {
-    expect(cashierPinSessionRenewalDelay(0), const Duration(hours: 4));
+    expect(cashierPinSessionRenewalDelay(0), const Duration(hours: 2));
     expect(cashierPinSessionRenewalDelay(1), const Duration(minutes: 2));
     expect(cashierPinSessionRenewalDelay(2), const Duration(minutes: 4));
     expect(cashierPinSessionRenewalDelay(3), const Duration(minutes: 8));

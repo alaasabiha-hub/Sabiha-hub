@@ -19,6 +19,13 @@ class CashierCommandNotSent implements Exception {
   final String message;
 }
 
+/// A fresh server-side check/renewal immediately before cashier mutations.
+/// This prevents an expired PIN session from leaving checkout controls active
+/// while the first protected read fails silently in a stale modal.
+abstract interface class CashierCheckoutSessionGateway {
+  Future<void> ensureCashierPinSession(String branch);
+}
+
 class CashierCheckoutPanel extends StatefulWidget {
   const CashierCheckoutPanel({
     super.key,
@@ -1192,6 +1199,12 @@ class _CashierCheckoutPanelState extends State<CashierCheckoutPanel> {
     });
     var sent = false;
     try {
+      if ((kind == 'issue' || kind == 'issue_cash') &&
+          widget.gateway is CashierCheckoutSessionGateway) {
+        await (widget.gateway as CashierCheckoutSessionGateway)
+            .ensureCashierPinSession(widget.branch);
+        if (!active || generation != epoch) return;
+      }
       if (pending == null) {
         Map<String, dynamic> params;
         String name;

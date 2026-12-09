@@ -97,7 +97,9 @@ Duration cashierTerminalAccessCheckDelay(int consecutiveFailures) {
 /// selects Never, the server session can continue rolling while the approved
 /// terminal remains authenticated and the worker PIN remains active.
 Duration cashierPinSessionRenewalDelay(int consecutiveFailures) {
-  if (consecutiveFailures <= 0) return const Duration(hours: 4);
+  // PIN sessions expire after eight hours. Renew well before the midpoint so
+  // a delayed timer still leaves a margin; resume handling covers OS sleep.
+  if (consecutiveFailures <= 0) return const Duration(hours: 2);
   final minutes = switch (consecutiveFailures) {
     1 => 2,
     2 => 4,
@@ -773,7 +775,8 @@ class CashierKioskSession extends StatefulWidget {
   State<CashierKioskSession> createState() => _CashierKioskSessionState();
 }
 
-class _CashierKioskSessionState extends State<CashierKioskSession> {
+class _CashierKioskSessionState extends State<CashierKioskSession>
+    with WidgetsBindingObserver {
   late final SupabaseCashierCartGateway gateway = SupabaseCashierCartGateway(
     widget.client,
   );
@@ -784,6 +787,8 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   bool checkingShift = false;
   int _accessCheckFailures = 0;
   int _pinSessionRenewalFailures = 0;
+  bool _pinSessionRenewalInFlight = false;
+  DateTime? _lastPinActivity;
   Duration? _effectiveIdleTimeout;
   String? cashierName;
   String? activeDraftId;
@@ -842,6 +847,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   @override
   void initState() {
     super.initState();
+    WidgetsBinding.instance.addObserver(this);
     _effectiveIdleTimeout = widget.idleTimeout;
     _activeDraftReferenceReady = _loadActiveDraftReference();
     _resetIdleTimer();
@@ -875,6 +881,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     }
     final lastActivity = DateTime.fromMillisecondsSinceEpoch(activity);
     final now = DateTime.now();
+    _lastPinActivity = lastActivity;
     final timeout = _effectiveIdleTimeout;
     if (lastActivity.isAfter(now.add(const Duration(seconds: 30))) ||
         (timeout != null && now.difference(lastActivity) >= timeout)) {
@@ -1126,6 +1133,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     idleTimer?.cancel();
     final token = widget.client.headers['x-cashier-pin-session'];
     if (!locked && token != null) {
+      _lastPinActivity = DateTime.now();
       unawaited(
         web_auth_tab.writeCashierPinSession(
           widget.terminalId,
@@ -1137,6 +1145,29 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
     }
     final timeout = _effectiveIdleTimeout;
     if (timeout != null) idleTimer = Timer(timeout, _lock);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    if (state != AppLifecycleState.resumed ||
+        locked ||
+        terminalUnavailable ||
+        widget.client.headers['x-cashier-pin-session'] == null) {
+      return;
+    }
+    final timeout = _effectiveIdleTimeout;
+    final lastActivity = _lastPinActivity;
+    if (timeout != null &&
+        lastActivity != null &&
+        DateTime.now().difference(lastActivity) >= timeout) {
+      _lock();
+      return;
+    }
+    // A backgrounded/suspended page may miss timer delivery. Revalidate the
+    // existing PIN session immediately on resume; never create or restore an
+    // expired/revoked session without a new employee PIN.
+    unawaited(_renewCashierPinSession());
   }
 
   void _lock() {
@@ -1197,9 +1228,11 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
   Future<void> _renewCashierPinSession() async {
     if (!mounted ||
         locked ||
-        widget.client.headers['x-cashier-pin-session'] == null) {
+        widget.client.headers['x-cashier-pin-session'] == null ||
+        _pinSessionRenewalInFlight) {
       return;
     }
+    _pinSessionRenewalInFlight = true;
     try {
       final value = await widget.client
           .rpc(
@@ -1225,6 +1258,8 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
       // PIN token and open order; retry with bounded backoff before expiry.
       _pinSessionRenewalFailures++;
       _schedulePinSessionRenewal();
+    } finally {
+      _pinSessionRenewalInFlight = false;
     }
   }
 
@@ -1394,6 +1429,7 @@ class _CashierKioskSessionState extends State<CashierKioskSession> {
 
   @override
   void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
     idleTimer?.cancel();
     accessTimer?.cancel();
     pinSessionRenewalTimer?.cancel();

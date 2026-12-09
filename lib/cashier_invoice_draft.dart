@@ -195,6 +195,7 @@ abstract class CashierPointsSupervisorGateway {
 class SupabaseCashierCartGateway
     implements
         CashierCartGateway,
+        CashierCheckoutSessionGateway,
         CashierCatalogUpdates,
         CashierManagerApprovalGateway,
         CashierPointsSupervisorGateway {
@@ -423,6 +424,25 @@ class SupabaseCashierCartGateway
     }
     if (!current) throw StateError('Session changed');
     return result;
+  }
+
+  @override
+  Future<void> ensureCashierPinSession(String branch) async {
+    if (!current) {
+      throw const CashierCommandNotSent(
+        'انتهت جلسة PIN؛ بقي الطلب محفوظًا ولم يُرسل التحصيل.',
+      );
+    }
+    final token = client.headers['x-cashier-pin-session'];
+    // Branches that do not require PIN authorization have no header to renew.
+    // Their regular server-side role/branch checks remain authoritative.
+    if (token == null || token.length < 40) return;
+    final value = await client
+        .rpc('cashier_pin_resume_context', params: {'p_branch': branch})
+        .timeout(const Duration(seconds: 12));
+    if (!current || value is! Map || value['worker_name'] is! String) {
+      throw StateError('Cashier PIN session could not be confirmed');
+    }
   }
 }
 
