@@ -94,18 +94,27 @@ export function handler(env: Env, fetcher: typeof fetch = fetch) {
     // replaces the fallback; it is still parsed as exact origin values.
     const configuredOrigins = env("OWNER_EVIDENCE_AI_APP_ORIGIN") ??
       env("APP_ORIGIN");
-    const allowed = (configuredOrigins ??
+    const configuredAllowlist = (configuredOrigins ??
       "http://127.0.0.1:8769,http://localhost:8769," +
         "http://127.0.0.1:8790,http://localhost:8790").split(",").map(
         (x) => x.trim(),
       ).filter(Boolean);
+    // The current isolated QA owner build is served from this exact loopback
+    // origin. Keep this single local origin available even when APP_ORIGIN is
+    // configured for the hosted client. Authentication still requires a valid
+    // owner JWT in this handler and verify_jwt remains enabled at the gateway.
+    const allowed = new Set([
+      ...configuredAllowlist,
+      "http://127.0.0.1:8777",
+      "http://localhost:8777",
+    ]);
     const headers: Record<string, string> = {
       "Content-Type": "application/json",
       "Cache-Control": "no-store",
     };
     const reply = (status: number, body: unknown) =>
       new Response(JSON.stringify(body), { status, headers });
-    if (origin && !allowed.includes(origin)) {
+    if (origin && !allowed.has(origin)) {
       return reply(403, { code: "origin_denied" });
     }
     if (origin) {

@@ -172,6 +172,8 @@ Deno.test("QA loopback fallback permits only exact local browser origins", async
       "http://localhost:8769",
       "http://127.0.0.1:8790",
       "http://localhost:8790",
+      "http://127.0.0.1:8777",
+      "http://localhost:8777",
     ]
   ) {
     const preflight = await handler(localEnv, async () => {
@@ -206,6 +208,20 @@ Deno.test("QA loopback fallback permits only exact local browser origins", async
   );
   assert(denied.status === 403);
   assert(denied.headers.get("Access-Control-Allow-Origin") === null);
+
+  const configuredLocal = await handler(env, async () => {
+    throw Error("preflight must not reach Supabase");
+  })(
+    new Request("https://edge.example.test", {
+      method: "OPTIONS",
+      headers: { Origin: "http://127.0.0.1:8777" },
+    }),
+  );
+  assert(configuredLocal.status === 204);
+  assert(
+    configuredLocal.headers.get("Access-Control-Allow-Origin") ===
+      "http://127.0.0.1:8777",
+  );
 });
 Deno.test("free-only policy: insufficient data never enables paid advice", async () => {
   const m = mock({ count: 1 });
