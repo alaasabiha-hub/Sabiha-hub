@@ -272,6 +272,34 @@ void main() {
       isNotNull,
     );
   });
+
+  test('production accepts only its exact Supabase project and public key', () {
+    const productionUrl = 'https://cujfeqsuanwxobtupxaz.supabase.co';
+    expect(
+      AppConfig.validate(
+        url: productionUrl,
+        key: 'sb_publishable_production_test',
+        appEnvironment: 'production',
+      ),
+      isNull,
+    );
+    expect(
+      AppConfig.validate(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        key: 'sb_publishable_production_test',
+        appEnvironment: 'production',
+      ),
+      isNotNull,
+    );
+    expect(
+      AppConfig.validate(
+        url: productionUrl,
+        key: 'sb_secret_do_not_use',
+        appEnvironment: 'production',
+      ),
+      isNotNull,
+    );
+  });
   test('past appointments are rejected but later appointments accepted', () {
     final now = DateTime(2026, 11, 12, 15, 30);
     expect(isFutureBooking(now, 15, 29, now), isFalse);
