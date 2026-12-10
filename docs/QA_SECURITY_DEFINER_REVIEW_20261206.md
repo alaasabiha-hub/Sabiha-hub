@@ -1,4 +1,4 @@
-# QA SECURITY DEFINER review — 2026-12-08
+# QA SECURITY DEFINER review — updated 2026-12-10
 
 Scope: the 31 public `SECURITY DEFINER` RPCs currently executable by the
 `authenticated` role in the isolated hosted QA project. This is a point-in-time
@@ -34,7 +34,7 @@ helpers they delegate to. It is not a production approval.
 | `apply_cashier_booking_invoice_discount(uuid,text,text,numeric,text,text)` | Requires Auth user, canonical original invoice, active cashier PIN session, and cashier limits or a single-use manager approval bound to actor, branch, invoice, cashier, amount, terms, and reason. Writes audit and immutable revision. | Scoped; no privilege bypass found. |
 | `cashier_checkout_draft_with_cash(...)` | Public wrapper delegates to private checkout, which calls `cashier_cart_actor`, validates unique request IDs/tender/amount, and issues/collects atomically through private routines. | Scoped; idempotent request boundary. |
 | `cashier_pin_discount_approval_roster(uuid)` | Requires Auth and `can_cashier_branch`; returns only active, unlocked, authorized approvers for that branch. | Scoped. |
-| `cashier_pin_resume_context(uuid)` | Requires an authenticated live invoice session, cashier permission for the requested branch, and an existing valid device-bound PIN session. It confirms the worker and PIN remain active in the same branch and returns only the worker identity/name and the original expiry; it does not issue or extend the PIN session. | Scoped; no unauthenticated resume or session renewal. |
+| `cashier_pin_resume_context(uuid)` | Requires `auth.uid()`, a live invoice session, cashier permission for the requested branch, and a valid existing device-bound PIN session. It requires the opaque PIN token in the request header, hashes it for lookup, binds it to the same Auth user/worker/branch, and checks the session is unrevoked and not expired plus active worker/PIN records. It only extends an already-live session by the existing eight-hour window; it cannot mint or revive an expired/revoked PIN session. | Scoped sliding renewal; no anonymous or expired-session resume. |
 | `cashier_terminal_context()` | Resolves terminal by `auth.uid()`, requires active non-revoked terminal and active cashier staff permission; returns terminal/branch settings, not credentials. | Scoped. |
 | `change_customer_booking(uuid,uuid,text,date,time)` | Requires current customer; private routine locks and selects the booking by both ID and `customer_id=auth.uid()`, checks pending/unpaid/unassigned state and idempotent request payload. | Scoped. |
 | `claim_customer_product_ad()` | Requires current customer and enabled in-app preference; selects active public/targeted ads and writes only that customer’s claim state. | Scoped. |
@@ -75,6 +75,16 @@ helpers they delegate to. It is not a production approval.
   these RPCs. It is a review signal, not proof of unauthenticated access. Keep
   each grant only while its client call site is required; re-review individually
   if a call site is retired or a function changes.
+- A separate read-only check of the hosted Data API Settings UI on 2026-12-10
+  showed `public` and `graphql_public` selected, with `private` unselected
+  (2 of 3 schemas exposed). The private schema currently has 1,015 functions;
+  PostgreSQL privilege checks show 14 `SECURITY DEFINER` functions executable
+  by `anon` and 450 executable by `authenticated`, plus zero direct table
+  grants in that schema to either role. Because `private` is not an exposed
+  Data API schema, these private routines are not addressable through the
+  current PostgREST API. Preserve that exclusion; do not add `private` to the
+  exposed-schema list without a function-by-function grant and caller review.
+  No grants or schema settings were changed.
 - Leaked-password protection remains a separate Auth plan limitation; enabling
   it requires a paid plan in this project and was not attempted.
 - A non-financial observation: `get_booking_branch_clock` exposes the active
@@ -85,7 +95,18 @@ helpers they delegate to. It is not a production approval.
 ## Evidence boundaries
 
 Read-only catalog and function-definition queries were run against the isolated
-QA project. The current function/grant summary was rechecked on 2026-12-08. This
-review did not execute test payments, refunds, PIN attempts, or booking changes.
-The function list and grants should be rechecked after any integration
+QA project. The initial function/grant summary was rechecked on 2026-12-08 and
+rechecked against the live QA catalog on 2026-12-10 after the cashier PIN
+renewal migrations. The current read-only query returned 31 public
+`SECURITY DEFINER` functions executable by `authenticated`, zero executable by
+`anon`, zero authenticated-callable functions without a configured
+`search_path`, and zero authenticated-callable functions with a non-fixed path.
+The live definition of `cashier_pin_resume_context(uuid)` matches the sliding
+renewal migration described above. No grants were changed during this review.
+The Dashboard Data API schema selector was also visually checked: `public` and
+`graphql_public` are exposed, while `private` is not. This matters because
+PostgreSQL `EXECUTE` privilege counts for private helper functions alone do not
+make them callable through PostgREST when their schema is not exposed.
+This review did not execute test payments, refunds, PIN attempts, or booking
+changes. The function list and grants should be rechecked after any integration
 migration that changes these routines.
