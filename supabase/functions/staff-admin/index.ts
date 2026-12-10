@@ -5,6 +5,7 @@ import {
   findAuthUserByEmail,
   isPendingStaffInvite,
 } from './guards.ts';
+import { staffAuthRedirectsForProject } from './redirects.ts';
 
 type AuthDirectoryClient = {
   auth: {
@@ -30,8 +31,11 @@ const cors = {
   'Access-Control-Allow-Methods': 'POST, OPTIONS',
   'Vary': 'Origin',
 };
-const recoveryUrl = 'https://sabiha-hub-qa-password-reset.pages.dev/';
-const staffInviteUrl = 'https://sabiha-hub-qa-password-reset.pages.dev/staff-invite.html';
+function authRedirects() {
+  const projectUrl = Deno.env.get('SUPABASE_URL');
+  if (!projectUrl) throw new Error('Supabase project URL is unavailable');
+  return staffAuthRedirectsForProject(projectUrl);
+}
 
 function response(status: number, value: Record<string, unknown>) {
   return new Response(JSON.stringify(value), {
@@ -77,10 +81,10 @@ function cleanMessage(error: unknown): string {
     const msg = error.message;
     if (/duplicate key|already registered|email.*exists/i.test(msg)) return 'This email is already in use.';
     if (/database error saving new user|customers_phone_key|unexpected_failure/i.test(msg)) {
-      return 'QA Auth could not confirm account creation. Check Employee Management before retrying; do not send a second invitation until the account state is verified.';
+      return 'Auth could not confirm account creation. Check Employee Management before retrying; do not send a second invitation until the account state is verified.';
     }
-    if (/email address not authorized/i.test(msg)) return 'QA email delivery does not authorize this recipient.';
-    if (/over_email_send_rate_limit|too many requests|rate limit/i.test(msg)) return 'QA Auth email rate limit reached; invitation was not confirmed.';
+    if (/email address not authorized/i.test(msg)) return 'Email delivery does not authorize this recipient.';
+    if (/over_email_send_rate_limit|too many requests|rate limit/i.test(msg)) return 'Auth email rate limit reached; invitation was not confirmed.';
     if (/job title/i.test(msg)) return 'Employee job title is required.';
     if (/owner account is protected/i.test(msg)) return 'Owner account changes are protected.';
     if (/active owner required|unauthorized|invalid jwt/i.test(msg)) return 'Active owner authorization required.';
@@ -89,7 +93,7 @@ function cleanMessage(error: unknown): string {
     if (/permission/i.test(msg)) return 'The requested permissions are not supported.';
     if (/email/i.test(msg)) return 'Please check the email address and try again.';
   }
-  return 'The staff request could not be confirmed. Check Employee Management before retrying; review QA Auth delivery settings only if no account appears.';
+  return 'The staff request could not be confirmed. Check Employee Management before retrying; review Auth delivery settings only if no account appears.';
 }
 
 async function allAuthUsers(admin: AuthDirectoryClient) {
@@ -291,12 +295,13 @@ Deno.serve(async (req: Request) => {
       }
 
       stage = 'send employee invitation';
+      const redirects = authRedirects();
       const { data: invited, error: inviteError } = await admin.auth.admin.inviteUserByEmail(email, {
         // This marker is only used by the auth.users profile trigger to avoid
         // creating a customer record for staff. It grants no employee access;
         // staff access is still created by the owner-checked RPC below.
         data: employeeInvitationUserMetadata(name, phone),
-        redirectTo: staffInviteUrl,
+        redirectTo: redirects.invite,
       });
       if (inviteError || !invited.user) throw inviteError ?? new Error('Invite failed');
       const invitedUserId = invited.user.id;
@@ -355,7 +360,8 @@ Deno.serve(async (req: Request) => {
     if (action === 'reset_password') {
       const authUser = await admin.auth.admin.getUserById(target);
       if (authUser.error || !authUser.data.user?.email) throw authUser.error ?? new Error('Staff email unavailable');
-      const { error } = await admin.auth.resetPasswordForEmail(authUser.data.user.email, { redirectTo: recoveryUrl });
+      const redirects = authRedirects();
+      const { error } = await admin.auth.resetPasswordForEmail(authUser.data.user.email, { redirectTo: redirects.recovery });
       if (error) throw error;
       const { error: auditError } = await admin.rpc('staff_admin_apply', {
         p_actor: actorId, p_action: 'password_reset',

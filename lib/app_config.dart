@@ -84,7 +84,10 @@ class AppConfig {
     final route = rawRoute.isEmpty || rawRoute.startsWith('/')
         ? rawRoute
         : '/$rawRoute';
-    if (route == '/staff-home' ||
+    if (pageUri.queryParameters['auth'] == 'staff-invite' ||
+        pageUri.queryParameters['auth'] == 'password-recovery' ||
+        route == '/staff-invite' ||
+        route == '/staff-home' ||
         route == '/staff-login' ||
         route.startsWith('/staff/') ||
         route.startsWith('/owner/') ||
@@ -118,6 +121,9 @@ class AppConfig {
   );
 
   static const _qaProjectHost = 'aspijgoujajgyfgvdcav.supabase.co';
+  static const _productionProjectHost = 'cujfeqsuanwxobtupxaz.supabase.co';
+  static const productionStaffRecoveryUrl =
+      'https://sabiha-hub.pages.dev/?auth=password-recovery';
   static const _qaPasswordRecoveryHost =
       'sabiha-hub-qa-password-reset.pages.dev';
   static const qaPasswordRecoveryUrl = String.fromEnvironment(
@@ -183,6 +189,18 @@ class AppConfig {
       qaPosSimulationEnabledFor(enabled: qaPosSimulationMode);
 
   static Uri? get qaPasswordRecoveryPage => passwordRecoveryPageFor();
+
+  /// Use the exact Production callback only for the Production Supabase
+  /// project. QA and local Auth remain isolated from the live owner account.
+  static Uri? staffPasswordRecoveryRedirectFor({String url = supabaseUrl}) {
+    if (Uri.tryParse(url)?.host.toLowerCase() != _productionProjectHost) {
+      return null;
+    }
+    return Uri.parse(productionStaffRecoveryUrl);
+  }
+
+  static Uri? get staffPasswordRecoveryRedirect =>
+      staffPasswordRecoveryRedirectFor();
 
   static String? validate({
     String url = supabaseUrl,

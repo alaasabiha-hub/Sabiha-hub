@@ -302,10 +302,31 @@ void main() {
       'cancelled',
     ]);
   });
-  test('email OTP validation accepts only six-digit codes', () {
+  test('email OTP validation accepts supported six- and eight-digit codes', () {
     expect(isValidEmailOtp('123456'), isTrue);
+    expect(isValidEmailOtp('12345678'), isTrue);
     expect(isValidEmailOtp('12345'), isFalse);
-    expect(isValidEmailOtp('12345678'), isFalse);
+    expect(isValidEmailOtp('1234567'), isFalse);
+    expect(isValidEmailOtp('123456789'), isFalse);
     expect(isValidEmailOtp('12ab56'), isFalse);
+  });
+
+  test('password recovery redirect is limited to the Production project', () {
+    expect(
+      AppConfig.staffPasswordRecoveryRedirectFor(
+        url: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+      ).toString(),
+      AppConfig.productionStaffRecoveryUrl,
+    );
+    expect(
+      AppConfig.staffPasswordRecoveryRedirectFor(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+      ),
+      isNull,
+    );
+    expect(
+      AppConfig.staffPasswordRecoveryRedirectFor(url: 'http://127.0.0.1:54321'),
+      isNull,
+    );
   });
 }
