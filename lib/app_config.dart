@@ -230,6 +230,10 @@ class AppConfig {
           localHosts.contains(uri.host)) {
         return 'نسخة Staging تتطلب عنوان QA بعيدًا ومصرحًا به.';
       }
+    } else if (appEnvironment == 'production') {
+      if (uri.scheme != 'https' || uri.host != _productionProjectHost) {
+        return 'نسخة Production تتطلب مشروع Supabase الرسمي فقط.';
+      }
     } else {
       return 'بيئة التطبيق غير معروفة؛ تم إيقاف الاتصال بقاعدة البيانات.';
     }
@@ -243,10 +247,15 @@ class AppConfig {
     if (key.trim().isEmpty) {
       return appEnvironment == 'staging'
           ? 'أضف مفتاح Supabase Publishable الخاص ببيئة QA.'
+          : appEnvironment == 'production'
+          ? 'أضف مفتاح Supabase Publishable الخاص ببيئة Production.'
           : 'أضف مفتاح Supabase المحلي إلى إعدادات التشغيل.';
     }
     if (appEnvironment == 'staging' && !_isPublishableClientKey(key)) {
       return 'استخدم مفتاح QA العام فقط؛ مفاتيح الخدمة مرفوضة.';
+    }
+    if (appEnvironment == 'production' && !_isPublishableClientKey(key)) {
+      return 'استخدم مفتاح Production العام فقط؛ مفاتيح الخدمة مرفوضة.';
     }
     final segments = key.split('.');
     if (segments.length == 3) {
