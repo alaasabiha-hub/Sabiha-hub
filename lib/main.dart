@@ -1080,9 +1080,27 @@ class _SabihaHubAppState extends State<SabihaHubApp> {
   }
 
   Future<Widget> _loadPublicStartup() async {
-    // Authentication is not a web entry-point router: refresh always restores
-    // the public site, while account pages require an explicit user action.
     await _loadLanguage();
+    // Auth emails arrive at the site root with a query or fragment marker.
+    // `home` is installed as `/`, so `_generateWebRoute` does not handle that
+    // initial route. Resolve these links before returning the public home or
+    // recovery and invitation emails silently land on the marketing page.
+    final location = Uri.base;
+    if (StaffInviteLink.isInviteRoute(location, routeName: location.path)) {
+      return StaffInviteAcceptanceScreen(
+        client: supabase,
+        tokenHash: StaffInviteLink.tokenHashFromLocation(
+          location,
+          routeName: location.path,
+        ),
+      );
+    }
+    if (StaffInviteLink.isPasswordRecoveryRoute(
+      location,
+      routeName: location.path,
+    )) {
+      return const ForgotPasswordScreen(initialStep: 1);
+    }
     return HomeScreen(
       locale: _locale,
       onLanguageChanged: _changeSabihaLanguage,
