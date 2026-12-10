@@ -1,0 +1,21 @@
+/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+
+/index.html
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/flutter_bootstrap.js
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/main.dart.js
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/flutter.js
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/flutter_service_worker.js
+  Cache-Control: no-cache, max-age=0, must-revalidate
+
+/manifest.json
+  Cache-Control: no-cache, max-age=0, must-revalidate
