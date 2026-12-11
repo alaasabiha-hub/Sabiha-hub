@@ -14,6 +14,7 @@ class Gateway implements OwnerTaxGateway {
   bool missingSuvRate = false;
   final events = StreamController<void>.broadcast();
   final saves = <Map<String, dynamic>>[];
+  final vehicleClassSaves = <Map<String, dynamic>>[];
   final stockCounts = <Map<String, dynamic>>[];
   @override
   bool get current => live;
@@ -100,6 +101,10 @@ class Gateway implements OwnerTaxGateway {
         'item_id': params['p_item'] ?? 'created-service',
         'revision': 'two',
       };
+    }
+    if (name == 'save_owner_vehicle_class') {
+      vehicleClassSaves.add(params);
+      return {'class_code': params['p_code']};
     }
     if (name == 'count_inventory_stock') {
       stockCounts.add(params);
@@ -212,6 +217,13 @@ void main() {
       ),
     );
     await tester.pumpAndSettle();
+    expect(
+      tester
+          .widget<TextField>(find.byKey(const ValueKey('owner_catalog_name')))
+          .decoration!
+          .floatingLabelBehavior,
+      FloatingLabelBehavior.always,
+    );
     await tester.enterText(
       find.byKey(const ValueKey('owner_catalog_name')),
       'غسيل تجريبي',
@@ -271,6 +283,57 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('adding a vehicle class requires and sends its audit reason', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final g = Gateway();
+    addTearDown(g.events.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: OwnerCatalogEditor(gateway: g),
+      ),
+    );
+    await tester.pumpAndSettle();
+    final add = find.text('Add a class in owner settings');
+    await tester.scrollUntilVisible(
+      add,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(add);
+    await tester.pumpAndSettle();
+    final code = find.byKey(const ValueKey('owner_vehicle_class_code'));
+    await tester.ensureVisible(code);
+    await tester.enterText(code, 'pickup');
+    final nameAr = find.byKey(const ValueKey('owner_vehicle_class_name_ar'));
+    await tester.ensureVisible(nameAr);
+    await tester.enterText(nameAr, 'بيك أب');
+    final nameEn = find.byKey(const ValueKey('owner_vehicle_class_name_en'));
+    await tester.ensureVisible(nameEn);
+    await tester.enterText(nameEn, 'Pickup');
+    final save = find.byKey(const ValueKey('owner_vehicle_class_continue'));
+    expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    final reason = find.byKey(const ValueKey('owner_vehicle_class_reason'));
+    await tester.ensureVisible(reason);
+    await tester.enterText(reason, 'Add pickup class');
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(g.vehicleClassSaves, hasLength(1));
+    expect(g.vehicleClassSaves.single['p_reason'], 'Add pickup class');
+    expect(find.text('Vehicle class saved successfully.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('missing class price stays blank and blocks save with guidance', (
     tester,
   ) async {
@@ -295,10 +358,21 @@ void main() {
     await tester.ensureVisible(editService);
     await tester.tap(editService);
     await tester.pumpAndSettle();
-    expect(
-      find.textContaining('Service prices by vehicle class'),
-      findsOneWidget,
+    final classPricingHeading = find.textContaining(
+      'Service prices by vehicle class',
     );
+    await tester.scrollUntilVisible(
+      classPricingHeading,
+      180,
+      scrollable: find.byType(Scrollable).first,
+    );
+    final suvPrice = find.byKey(const ValueKey('owner_vehicle_price_suv'));
+    await tester.scrollUntilVisible(
+      suvPrice,
+      120,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(classPricingHeading, findsOneWidget);
     final priceFields = tester.allWidgets.whereType<TextField>();
     expect(
       priceFields
@@ -327,11 +401,6 @@ void main() {
     await tester.tap(save);
     await tester.pumpAndSettle();
     expect(g.saves, isEmpty);
-    tester
-        .state<ScrollableState>(find.byType(Scrollable).first)
-        .position
-        .jumpTo(0);
-    await tester.pumpAndSettle();
     expect(
       find.textContaining(
         'each active vehicle class has an explicit valid price',
@@ -379,10 +448,15 @@ void main() {
         find.byKey(const ValueKey('owner_catalog_minimum_order_quantity')),
         '5',
       );
-      await tester.enterText(
-        find.byKey(const ValueKey('owner_catalog_stock_quantity')),
-        '12',
+      final stockQuantity = find.byKey(
+        const ValueKey('owner_catalog_stock_quantity'),
       );
+      await tester.scrollUntilVisible(
+        stockQuantity,
+        180,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(stockQuantity, '12');
       await tester.pumpAndSettle();
       final stockReason = find.byKey(
         const ValueKey('owner_catalog_stock_reason'),
