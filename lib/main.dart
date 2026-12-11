@@ -104,6 +104,7 @@ import 'current_catalog.dart';
 import 'vehicle_pricing.dart';
 import 'welcome_ui.dart' show approvedBrandAsset;
 import 'staff_profile.dart';
+import 'staff_invite.dart';
 import 'staff_session_guard.dart';
 import 'web_auth_tab_platform_stub.dart'
     if (dart.library.js_interop) 'web_auth_tab_platform_web.dart';
@@ -1234,46 +1235,69 @@ class _SabihaHubAppState extends State<SabihaHubApp> {
 
   Route<dynamic> _generateWebRoute(RouteSettings settings) {
     final name = settings.name ?? '/';
+    final location = Uri.base;
+    final parsedRoute = Uri.tryParse(name);
+    final routeName = parsedRoute?.path.isNotEmpty == true
+        ? parsedRoute!.path
+        : name;
     final args = settings.arguments is Map
         ? Map<String, dynamic>.from(settings.arguments! as Map)
         : const <String, dynamic>{};
     Widget publicHome() =>
         HomeScreen(locale: _locale, onLanguageChanged: _changeSabihaLanguage);
-    final Widget page = switch (name) {
-      '/' => publicHome(),
-      '/services' => const PublicServicesScreen(),
-      '/shop' => const CustomerShopScreen(),
-      '/login' => CustomerLoginScreen(
-        initialEmail: args['email']?.toString(),
-        openBookingAfterLogin: args['openBooking'] == true,
-        returnToPreviousAfterLogin: args['returnToPrevious'] == true,
-        returnRouteAfterLogin: args['returnRoute']?.toString(),
-        bookingServiceId: args['serviceId']?.toString(),
-      ),
-      '/register' => const RegisterScreen(),
-      '/verify' => OtpVerificationScreen(
-        email: args['email']?.toString() ?? '',
-        customerName: args['customerName']?.toString() ?? '',
-        expectedUserId: args['expectedUserId']?.toString(),
-      ),
-      '/forgot-password' => const ForgotPasswordScreen(),
-      '/booking' => _customerPageForRoute(
-        '/booking',
-        serviceId: args['serviceId']?.toString(),
-      ),
-      '/orders' => _customerPageForRoute('/orders'),
-      '/account' => _customerPageForRoute('/account'),
-      '/vehicles' => _customerPageForRoute('/vehicles'),
-      '/offers' => const CustomerOffersScreen(),
-      '/reviews' => _customerPageForRoute('/reviews'),
-      '/complaints' => _customerPageForRoute('/complaints'),
-      '/inbox' => _customerPageForRoute('/inbox'),
-      '/careers' => RecruitmentScreen(client: supabase),
-      '/customer' => _customerPageForRoute('/customer'),
-      '/staff-login' => const StaffLoginScreen(),
-      '/staff-home' => const StaffStartupGuard(),
-      _ => publicHome(),
-    };
+    final inviteRoute = StaffInviteLink.isInviteRoute(
+      location,
+      routeName: name,
+    );
+    final recoveryRoute = StaffInviteLink.isPasswordRecoveryRoute(
+      location,
+      routeName: name,
+    );
+    final Widget page = inviteRoute
+        ? StaffInviteAcceptanceScreen(
+            client: supabase,
+            tokenHash: StaffInviteLink.tokenHashFromLocation(
+              location,
+              routeName: name,
+            ),
+          )
+        : recoveryRoute
+        ? const ForgotPasswordScreen(initialStep: 1)
+        : switch (routeName) {
+            '/' => publicHome(),
+            '/services' => const PublicServicesScreen(),
+            '/shop' => const CustomerShopScreen(),
+            '/login' => CustomerLoginScreen(
+              initialEmail: args['email']?.toString(),
+              openBookingAfterLogin: args['openBooking'] == true,
+              returnToPreviousAfterLogin: args['returnToPrevious'] == true,
+              returnRouteAfterLogin: args['returnRoute']?.toString(),
+              bookingServiceId: args['serviceId']?.toString(),
+            ),
+            '/register' => const RegisterScreen(),
+            '/verify' => OtpVerificationScreen(
+              email: args['email']?.toString() ?? '',
+              customerName: args['customerName']?.toString() ?? '',
+              expectedUserId: args['expectedUserId']?.toString(),
+            ),
+            '/forgot-password' => const ForgotPasswordScreen(),
+            '/booking' => _customerPageForRoute(
+              '/booking',
+              serviceId: args['serviceId']?.toString(),
+            ),
+            '/orders' => _customerPageForRoute('/orders'),
+            '/account' => _customerPageForRoute('/account'),
+            '/vehicles' => _customerPageForRoute('/vehicles'),
+            '/offers' => const CustomerOffersScreen(),
+            '/reviews' => _customerPageForRoute('/reviews'),
+            '/complaints' => _customerPageForRoute('/complaints'),
+            '/inbox' => _customerPageForRoute('/inbox'),
+            '/careers' => RecruitmentScreen(client: supabase),
+            '/customer' => _customerPageForRoute('/customer'),
+            '/staff-login' => const StaffLoginScreen(),
+            '/staff-home' => const StaffStartupGuard(),
+            _ => publicHome(),
+          };
     return MaterialPageRoute<void>(settings: settings, builder: (_) => page);
   }
 }
@@ -3093,7 +3117,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
               keyboardType: TextInputType.number,
               textDirection: TextDirection.ltr,
               textAlign: TextAlign.center,
-              maxLength: 6,
+              maxLength: 8,
               decoration: InputDecoration(
                 labelText: tr(context, 'رمز التحقق', 'Verification code'),
                 counterText: '',
@@ -3158,7 +3182,9 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen> {
 
 // استعادة كلمة المرور - ثلاث مراحل
 class ForgotPasswordScreen extends StatefulWidget {
-  const ForgotPasswordScreen({super.key});
+  const ForgotPasswordScreen({super.key, this.initialStep = 0});
+
+  final int initialStep;
 
   @override
   State<ForgotPasswordScreen> createState() => _ForgotPasswordScreenState();
@@ -3170,12 +3196,18 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
   final _passwordController = TextEditingController();
   final _confirmPasswordController = TextEditingController();
 
-  int _step = 0;
+  late int _step;
   bool _loading = false;
   bool _hidePassword = true;
   bool _hideConfirmPassword = true;
   int _emailCooldownSeconds = 0;
   Timer? _emailCooldownTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _step = widget.initialStep.clamp(0, 2);
+  }
 
   void _startEmailCooldown(int seconds) {
     _emailCooldownTimer?.cancel();
@@ -3262,7 +3294,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     setState(() => _loading = true);
 
     try {
-      await supabase.auth.resetPasswordForEmail(email);
+      await supabase.auth.resetPasswordForEmail(
+        email,
+        redirectTo: AppConfig.staffPasswordRecoveryRedirect?.toString(),
+      );
 
       if (!mounted) return;
 
@@ -3398,7 +3433,12 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         ),
       );
 
-      Navigator.pop(context);
+      if (kIsWeb && AppConfig.authSurfaceForUri(Uri.base) == 'staff') {
+        Navigator.of(context)
+            .pushNamedAndRemoveUntil('/staff-login', (_) => false);
+      } else {
+        Navigator.pop(context);
+      }
     } on AuthException catch (e) {
       if (mounted) showMessage(context, e.message);
     } catch (e) {
@@ -3426,7 +3466,10 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
     setState(() => _loading = true);
 
     try {
-      await supabase.auth.resetPasswordForEmail(email);
+      await supabase.auth.resetPasswordForEmail(
+        email,
+        redirectTo: AppConfig.staffPasswordRecoveryRedirect?.toString(),
+      );
 
       if (mounted) {
         _startEmailCooldown(60);
@@ -3511,6 +3554,7 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
         ),
         const SizedBox(height: 25),
         TextField(
+          key: const ValueKey('recovery-email'),
           controller: _emailController,
           keyboardType: TextInputType.emailAddress,
           textDirection: TextDirection.ltr,
@@ -3544,13 +3588,21 @@ class _ForgotPasswordScreenState extends State<ForgotPasswordScreen> {
           textAlign: TextAlign.center,
         ),
         const SizedBox(height: 10),
-        Text(
-          _emailController.text.trim(),
+        TextField(
+          key: const ValueKey('recovery-code-email'),
+          controller: _emailController,
+          keyboardType: TextInputType.emailAddress,
           textDirection: TextDirection.ltr,
-          style: const TextStyle(fontWeight: FontWeight.bold, color: royalBlue),
+          textCapitalization: TextCapitalization.none,
+          autocorrect: false,
+          enableSuggestions: false,
+          decoration: InputDecoration(
+            labelText: tr(context, 'البريد الإلكتروني', 'Email address'),
+          ),
         ),
         const SizedBox(height: 25),
         TextField(
+          key: const ValueKey('recovery-code'),
           controller: _codeController,
           keyboardType: TextInputType.number,
           textDirection: TextDirection.ltr,
