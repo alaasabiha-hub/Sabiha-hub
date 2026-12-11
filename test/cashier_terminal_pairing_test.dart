@@ -182,6 +182,30 @@ void main() {
     },
   );
 
+  test('a refreshed Auth session rechecks a failed terminal startup', () {
+    expect(
+      cashierTerminalAuthRefreshNeedsRecheck(
+        event: AuthChangeEvent.tokenRefreshed,
+        terminalLoaded: false,
+      ),
+      isTrue,
+    );
+    expect(
+      cashierTerminalAuthRefreshNeedsRecheck(
+        event: AuthChangeEvent.signedIn,
+        terminalLoaded: false,
+      ),
+      isFalse,
+    );
+    expect(
+      cashierTerminalAuthRefreshNeedsRecheck(
+        event: AuthChangeEvent.tokenRefreshed,
+        terminalLoaded: true,
+      ),
+      isFalse,
+    );
+  });
+
   testWidgets('temporary startup failure offers retry without pairing', (
     tester,
   ) async {

@@ -144,6 +144,14 @@ CashierTerminalCheckDisposition cashierTerminalCheckDisposition(
   }
 }
 
+/// A terminal-context startup error can outlive the token that caused it. If
+/// Auth refreshes after the retry screen is shown, recheck the same approved
+/// terminal; never pair, revoke, or change the session identity here.
+bool cashierTerminalAuthRefreshNeedsRecheck({
+  required AuthChangeEvent event,
+  required bool terminalLoaded,
+}) => event == AuthChangeEvent.tokenRefreshed && !terminalLoaded;
+
 class _CashierTerminalContextInvalid implements Exception {
   const _CashierTerminalContextInvalid();
 }
@@ -190,6 +198,9 @@ class _CashierKioskStartupState extends State<CashierKioskStartup> {
   Map<String, dynamic>? terminal;
   bool loading = true;
   bool retryableVerificationFailure = false;
+  bool _checkingTerminalContext = false;
+  bool _retryAfterAuthRefresh = false;
+  StreamSubscription<AuthState>? _authStateSubscription;
   String? notice;
 
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
@@ -198,12 +209,33 @@ class _CashierKioskStartupState extends State<CashierKioskStartup> {
   @override
   void initState() {
     super.initState();
+    _authStateSubscription = widget.client.auth.onAuthStateChange.listen(
+      _handleAuthState,
+    );
     // _restoreTerminal may need localized messages when the saved device
     // session is absent or rejected. Defer it until the first frame so
     // Localizations is available from this State's context.
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted) unawaited(_restoreTerminal());
     });
+  }
+
+  void _handleAuthState(AuthState state) {
+    if (!cashierTerminalAuthRefreshNeedsRecheck(
+      event: state.event,
+      terminalLoaded: terminal != null,
+    )) {
+      return;
+    }
+    if (_checkingTerminalContext) {
+      // The initial request may be racing the SDK's background token refresh.
+      // Retry once after the current request unwinds if it still failed.
+      _retryAfterAuthRefresh = true;
+      return;
+    }
+    if (!retryableVerificationFailure || !mounted) return;
+    setState(() => loading = true);
+    unawaited(_loadTerminal());
   }
 
   Future<void> _restoreTerminal() async {
@@ -223,6 +255,10 @@ class _CashierKioskStartupState extends State<CashierKioskStartup> {
   }
 
   Future<bool> _loadTerminal() async {
+    if (_checkingTerminalContext) return false;
+    _checkingTerminalContext = true;
+    _retryAfterAuthRefresh = false;
+    var retryAfterRefresh = false;
     try {
       final value = await readCashierTerminalContext(widget.client);
       if (value is! Map || value['branch_id'] is! String) {
@@ -266,7 +302,24 @@ class _CashierKioskStartupState extends State<CashierKioskStartup> {
         });
       }
       return false;
+    } finally {
+      _checkingTerminalContext = false;
+      retryAfterRefresh = _retryAfterAuthRefresh;
+      _retryAfterAuthRefresh = false;
+      if (retryAfterRefresh &&
+          mounted &&
+          terminal == null &&
+          retryableVerificationFailure) {
+        setState(() => loading = true);
+        unawaited(_loadTerminal());
+      }
     }
+  }
+
+  @override
+  void dispose() {
+    unawaited(_authStateSubscription?.cancel());
+    super.dispose();
   }
 
   Future<void> _paired() async {
