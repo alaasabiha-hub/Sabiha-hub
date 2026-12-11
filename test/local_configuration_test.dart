@@ -180,7 +180,7 @@ void main() {
     );
   });
 
-  test('cashier kiosk is allowed only on local Supabase or hosted QA', () {
+  test('cashier kiosk allows local, QA, and the exact Production project', () {
     expect(
       AppConfig.cashierKioskEnvironmentAllowedFor(
         url: 'http://127.0.0.1:54321',
@@ -206,6 +206,27 @@ void main() {
       AppConfig.cashierKioskEnvironmentAllowedFor(
         url: 'https://production.supabase.co',
         appEnvironment: 'staging',
+      ),
+      isFalse,
+    );
+    expect(
+      AppConfig.cashierKioskEnvironmentAllowedFor(
+        url: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+        appEnvironment: 'production',
+      ),
+      isTrue,
+    );
+    expect(
+      AppConfig.cashierKioskEnvironmentAllowedFor(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        appEnvironment: 'production',
+      ),
+      isFalse,
+    );
+    expect(
+      AppConfig.cashierKioskEnvironmentAllowedFor(
+        url: 'https://other-project.supabase.co',
+        appEnvironment: 'production',
       ),
       isFalse,
     );
