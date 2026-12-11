@@ -25,6 +25,7 @@ class Gateway implements CashierCartGateway, CashierManagerApprovalGateway {
   bool rejectDiscountOnce = false;
   String? pinRequiredFor;
   bool missingTax = false, insufficientStock = false, losePreliminary = false;
+  bool missingBranchTaxStatus = false;
   bool issueReady = false;
   bool enableCashSale = false;
   Map<String, dynamic>? cashSaleReceipt;
@@ -417,6 +418,12 @@ class Gateway implements CashierCartGateway, CashierManagerApprovalGateway {
     if (missingTax) {
       throw const PostgrestException(
         message: 'Active owner-reviewed item tax classification required',
+        code: '55000',
+      );
+    }
+    if (missingBranchTaxStatus) {
+      throw const PostgrestException(
+        message: 'Owner must review and save the branch VAT registration status before issuing a receipt',
         code: '55000',
       );
     }
@@ -941,6 +948,50 @@ Future<void> bindQaSedan(
 }
 
 void main() {
+  test('QA cashier badge is limited to the exact staging environment', () {
+    expect(
+      cashierQaBadgeVisibleFor(
+        appEnvironment: 'staging',
+        supabaseUrl: 'https://aspijgoujajgyfgvdcav.supabase.co',
+      ),
+      isTrue,
+    );
+    expect(
+      cashierQaBadgeVisibleFor(
+        appEnvironment: 'production',
+        supabaseUrl: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+      ),
+      isFalse,
+    );
+    expect(
+      cashierQaBadgeVisibleFor(
+        appEnvironment: 'staging',
+        supabaseUrl: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+      ),
+      isFalse,
+    );
+  });
+
+  test('missing VAT review is not misreported as a missing vehicle price', () {
+    final serverFailure = PostgrestException(
+      message: 'Owner must review and save the branch VAT registration status before issuing a receipt',
+      code: '55000',
+    );
+    expect(cashierTaxRegistrationReviewRequired(serverFailure), isTrue);
+    final message = cashierTaxRegistrationReviewMessage(arabic: true);
+    expect(message, contains('حالة التسجيل الضريبي'));
+    expect(message, contains('مستقل عن ETA'));
+    expect(message, isNot(contains('لا يوجد سعر خدمة')));
+    expect(
+      cashierQuoteUnavailableMessage(serverFailure: message, arabic: true),
+      message,
+    );
+    expect(
+      cashierQuoteUnavailableMessage(serverFailure: null, arabic: true),
+      contains('لم تصل معاينة سعر من الخادم'),
+    );
+  });
+
   test(
     'last-line cancellation rejection does not claim a separate PIN grant',
     () {
@@ -2267,6 +2318,52 @@ void main() {
         findsNothing,
       );
       expect(g.catalogueReviewCalls, 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'missing branch VAT review is shown instead of a false service-price error',
+    (tester) async {
+      final g = Gateway()..missingBranchTaxStatus = true;
+      await mount(tester, g, 'en', 390);
+
+      await tester.tap(find.byKey(ValueKey('pos_item_$service')));
+      await tester.pumpAndSettle();
+      await tester.tap(find.byKey(const ValueKey('pos_class_sedan')));
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(milliseconds: 800));
+      await tester.pumpAndSettle();
+
+      expect(
+        find.textContaining(
+          'must review and save this branch’s VAT registration status',
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('No reviewed service price exists'),
+        findsNothing,
+      );
+      expect(g.saves, hasLength(1));
+      expect(g.preliminarySaves, isEmpty);
+
+      await tester.tap(find.text('Payment').last);
+      await tester.pumpAndSettle();
+      expect(
+        find.textContaining(
+          'must review and save this branch’s VAT registration status',
+        ),
+        findsWidgets,
+      );
+      expect(
+        find.textContaining('No reviewed service price exists'),
+        findsNothing,
+      );
+      expect(
+        find.byKey(const ValueKey('cashier_payment_dialog')),
+        findsNothing,
+      );
       expect(tester.takeException(), isNull);
     },
   );

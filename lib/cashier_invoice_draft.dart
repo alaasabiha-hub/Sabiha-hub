@@ -15,6 +15,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'api_retry_backoff.dart';
+import 'app_config.dart';
 import 'cashier_session_binding.dart';
 import 'cashier_customer_binding.dart';
 import 'cashier_fleet_draft_binding.dart';
@@ -165,6 +166,32 @@ bool _cashierQuoteHasReviewedPrices(Map<String, dynamic>? quote) =>
 bool cashierTaxClassificationBlocksIssue(Map<String, dynamic>? quote) =>
     quote?['business_tax_status'] != 'not_registered' &&
     (quote?['unconfigured_tax_items'] as num? ?? 0) > 0;
+
+bool cashierTaxRegistrationReviewRequired(Object failure) =>
+    failure is PostgrestException &&
+    failure.code == '55000' &&
+    failure.message.contains(
+      'Owner must review and save the branch VAT registration status',
+    );
+
+String cashierTaxRegistrationReviewMessage({required bool arabic}) => arabic
+    ? 'لم يكتمل اعتماد المعاينة: على المالك مراجعة حالة التسجيل الضريبي لهذا الفرع وحفظها من إعدادات الضرائب والفواتير. هذا الإعداد مستقل عن ETA، ولم تُسجل فاتورة أو دفعة.'
+    : 'The quote was not approved: the owner must review and save this branch’s VAT registration status in Tax and invoice settings. This is separate from ETA; no invoice or payment was recorded.';
+
+String cashierQuoteUnavailableMessage({
+  required String? serverFailure,
+  required bool arabic,
+}) => serverFailure?.trim().isNotEmpty == true
+    ? serverFailure!.trim()
+    : arabic
+    ? 'لم تصل معاينة سعر من الخادم. حدّث الطلب؛ لم يُسجل تحصيل.'
+    : 'The server did not return a reviewed quote. Refresh the order; no payment was recorded.';
+
+bool cashierQaBadgeVisibleFor({
+  String appEnvironment = AppConfig.environment,
+  String supabaseUrl = AppConfig.supabaseUrl,
+}) =>
+    AppConfig.isQaStagingFor(url: supabaseUrl, appEnvironment: appEnvironment);
 
 abstract class CashierCatalogUpdates {
   Stream<void> catalogChanges(String branch);
@@ -1089,7 +1116,53 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
   bool get quoteIssueAllowed => reviewedCashierQuoteReadyToIssue(quote);
 
   String quoteIssueBlocker() {
+    // A failed save can leave the last approved quote on screen (often the
+    // empty quote created when the draft starts). Never let that stale quote
+    // hide the exact server rejection for the current cart.
+    if (error?.trim().isNotEmpty == true) return error!.trim();
+    if (quote == null) {
+      return cashierQuoteUnavailableMessage(
+        serverFailure: error,
+        arabic: Localizations.localeOf(context).languageCode == 'ar',
+      );
+    }
+    if (quote?['kind'] == 'cashier_preliminary_draft_v1') {
+      return t(
+        'هذه مسودة أولية فقط وليست عرضًا معتمدًا للدفع. راجع سبب التعليق الظاهر أعلى الطلب؛ لم تُصدر فاتورة ولم يُسجل تحصيل.',
+        'This is a preliminary draft, not an approved payment quote. Review the hold reason shown above; no invoice or payment was created.',
+      );
+    }
+    if (quote?['kind'] != 'cashier_cart_reviewed_quote_v2' &&
+        quote?['kind'] != 'cashier_fleet_reviewed_quote_v1') {
+      return t(
+        'لم يعتمد الخادم معاينة البيع الحالية. حدّث الطلب وراجع سبب الرفض؛ لم يُسجل تحصيل.',
+        'The server did not approve the current sale quote. Refresh the order and review the rejection reason; no payment was recorded.',
+      );
+    }
     if (!_cashierQuoteHasReviewedPrices(quote)) {
+      final lines = quote?['lines'] as List? ?? const [];
+      final hasService = lines.any(
+        (line) => line is Map && line['item_type'] == 'service',
+      );
+      final hasVehicleClass =
+          (quote?['vehicle_class_code'] as String?)?.isNotEmpty == true ||
+          lines.any(
+            (line) =>
+                line is Map &&
+                (line['vehicle_class_code'] as String?)?.isNotEmpty == true,
+          );
+      if (hasService && !hasVehicleClass) {
+        return t(
+          'اختر فئة السيارة للخدمة أولًا. لم يُسجل تحصيل.',
+          'Select a vehicle class for the service first. No payment was recorded.',
+        );
+      }
+      if (!hasService) {
+        return t(
+          'لم يعتمد الخادم معاينة البنود الحالية. احفظ الطلب وحدّث المعاينة قبل الدفع؛ لم يُسجل تحصيل.',
+          'The server has not approved a quote for the current lines. Save the order and refresh the quote before payment; no payment was recorded.',
+        );
+      }
       return t(
         'لا يوجد سعر خدمة معتمد لفئة السيارة في هذا الفرع. اختر فئة لها سعر أو اطلب من المالك ضبط السعر.',
         'No reviewed service price exists for this vehicle class at this branch. Choose a priced class or ask the owner to configure the price.',
@@ -1617,6 +1690,10 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       ? t(
           'تغيرت المسودة أو الأسعار أو إعدادات الضريبة. راجع النسخة المحفوظة قبل إعادة الحفظ.',
           'Draft, prices or tax settings changed. Review the saved version before saving again.',
+        )
+      : cashierTaxRegistrationReviewRequired(e)
+      ? cashierTaxRegistrationReviewMessage(
+          arabic: Localizations.localeOf(context).languageCode == 'ar',
         )
       : e is PostgrestException &&
             e.code == '55000' &&
@@ -2869,10 +2946,11 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
       if (dirty || quote == null) {
         showPosNotice(
           quote == null
-              ? t(
-                  'لم تصل معاينة سعر من الخادم. حدّث الطلب وأعد مراجعة السعر قبل المتابعة.',
-                  'The server price review did not return. Refresh the order and review the quote before continuing.',
-                )
+              ? error ??
+                    t(
+                      'لم تصل معاينة سعر من الخادم. حدّث الطلب وأعد مراجعة السعر قبل المتابعة.',
+                      'The server price review did not return. Refresh the order and review the quote before continuing.',
+                    )
               : quoteIssueBlocker(),
         );
         return;
@@ -3383,22 +3461,24 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
           ),
           const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xff173a64),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xffd4af37)),
-            ),
-            child: const Text(
-              'QA',
-              style: TextStyle(
-                color: Color(0xfff3d66d),
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
+          if (cashierQaBadgeVisibleFor())
+            Container(
+              key: const ValueKey('cashier-qa-environment-badge'),
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xff173a64),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xffd4af37)),
+              ),
+              child: const Text(
+                'QA',
+                style: TextStyle(
+                  color: Color(0xfff3d66d),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
-          ),
           if (widget.cashierName != null && widget.cashierName!.isNotEmpty) ...[
             const SizedBox(width: 8),
             Flexible(
@@ -4258,3 +4338,4 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
         : cashierNavigation(),
   );
 }
+
