@@ -4,6 +4,7 @@ import 'dropdown_options.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -15,8 +16,10 @@ import 'workflow.dart' show newOrderRequestId;
 class OwnerCatalogGateway extends ServiceCommissionGateway
     implements OwnerCatalogMedia {
   @override
-  Future<String?> uploadImage(String branch, String item) =>
-      pickAndUploadCatalogImage(client, branch, item, () => current);
+  Future<Uint8List?> pickImage() => pickAndPrepareCatalogImage();
+  @override
+  Future<String> uploadImage(String branch, String item, Uint8List bytes) =>
+      uploadPreparedCatalogImage(client, branch, item, bytes, () => current);
   OwnerCatalogGateway(super.client);
   @override
   Future<Map<String, dynamic>> call(
@@ -33,6 +36,7 @@ class OwnerCatalogGateway extends ServiceCommissionGateway
           'get_owner_pos_catalog_layout',
           'save_owner_pos_catalog_layout',
           'attach_owner_catalog_image',
+          'remove_owner_catalog_image',
           'count_inventory_stock',
         }.contains(name)) {
       throw StateError('Owner catalogue session unavailable');
@@ -65,6 +69,9 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
   Map<String, dynamic>? data, pending, imagePending, stockPending;
   final items = <Map<String, dynamic>>[];
   String? selected, error, notice;
+  Uint8List? stagedImageBytes;
+  bool imageRemovalRequested = false, imageChangeReady = false;
+  int? imageBaseVersion;
   String kind = 'service';
   bool enabled = true, published = false, busy = false, invalid = false;
   int epoch = 0;
@@ -175,6 +182,10 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     }
     fields['reason']!.clear();
     fields['stock_reason']!.clear();
+    stagedImageBytes = null;
+    imageRemovalRequested = false;
+    imageChangeReady = false;
+    imageBaseVersion = null;
     final classes = List<Map<String, dynamic>>.from(
       data?['vehicle_classes'] ?? const [],
     ).where((x) => x['is_active'] == true).toList();
@@ -229,57 +240,179 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     }
   }
 
-  Future<void> uploadImage() async {
+  Future<void> chooseCatalogImage() async {
     if (busy ||
         !widget.gateway.current ||
-        selected == null ||
         widget.gateway is! OwnerCatalogMedia) {
       return;
     }
     final generation = epoch;
-    setState(() => busy = true);
-    try {
-      if (imagePending == null) {
-        final path = await (widget.gateway as OwnerCatalogMedia).uploadImage(
-          data!['branch'],
-          selected!,
-        );
-        if (!mounted || generation != epoch || path == null) return;
-        imagePending = {
-          'p_request': newOrderRequestId(),
-          'p_branch': data!['branch'],
-          'p_item': selected,
-          'p_expected_version': row?['image_version'] ?? 0,
-          'p_path': path,
-          'p_reason': fields['reason']!.text.trim(),
-        };
-      }
-      await widget.gateway.call('attach_owner_catalog_image', imagePending!);
-      if (!mounted || generation != epoch) return;
-      imagePending = null;
+    setState(() {
+      busy = true;
       error = null;
+      notice = null;
+    });
+    try {
+      final bytes = await (widget.gateway as OwnerCatalogMedia).pickImage();
+      if (!mounted || generation != epoch || bytes == null) return;
+      setState(() {
+        stagedImageBytes = bytes;
+        imagePending = null;
+        imageRemovalRequested = false;
+        imageChangeReady = selected != null && imageBaseVersion != null;
+      });
     } catch (e) {
       if (mounted && generation == epoch) {
-        if (e is FormatException ||
-            e is PostgrestException &&
-                RegExp(r'^(22|23|40|42|55|P0)[0-9A-Z]{3}$')
-                    .hasMatch(e.code ?? '')) {
-          imagePending = null;
-        }
-        error = t(
-          'تعذر رفع الصورة أو ربطها. استخدم JPG/PNG حتى 8 ميجابايت، واكتب سبب التعديل. الطلب غير المؤكد يحتفظ برقمه.',
-          'Unable to upload or attach image. Use JPG/PNG up to 8 MB and enter a reason. Uncertain requests retain their ID.',
-        );
+        setState(() => error = _friendlyImageError(e));
       }
     } finally {
       if (mounted && generation == epoch) setState(() => busy = false);
     }
-    if (mounted &&
-        generation == epoch &&
-        imagePending == null &&
-        error == null) {
+  }
+
+  Future<void> _persistImageChange({
+    required String branch,
+    required String item,
+    required int expectedVersion,
+  }) async {
+    if (imagePending == null) {
+      if (stagedImageBytes != null) {
+        final path = await (widget.gateway as OwnerCatalogMedia).uploadImage(
+          branch,
+          item,
+          stagedImageBytes!,
+        );
+        imagePending = {
+          'rpc': 'attach_owner_catalog_image',
+          'params': {
+            'p_request': newOrderRequestId(),
+            'p_branch': branch,
+            'p_item': item,
+            'p_expected_version': expectedVersion,
+            'p_path': path,
+            'p_reason': fields['reason']!.text.trim(),
+          },
+        };
+      } else if (imageRemovalRequested) {
+        imagePending = {
+          'rpc': 'remove_owner_catalog_image',
+          'params': {
+            'p_request': newOrderRequestId(),
+            'p_branch': branch,
+            'p_item': item,
+            'p_expected_version': expectedVersion,
+            'p_reason': fields['reason']!.text.trim(),
+          },
+        };
+      } else {
+        return;
+      }
+    }
+    await widget.gateway.call(
+      imagePending!['rpc'] as String,
+      Map<String, dynamic>.from(imagePending!['params'] as Map),
+    );
+    imagePending = null;
+    stagedImageBytes = null;
+    imageRemovalRequested = false;
+    imageChangeReady = false;
+    imageBaseVersion = null;
+  }
+
+  Future<void> removeCatalogImage() async {
+    if (busy || !widget.gateway.current) return;
+    setState(() {
+      stagedImageBytes = null;
+      error = null;
+      notice = null;
+      imagePending = null;
+      fields['image_url']!.clear();
+      if (row?['image_version'] is num) {
+        imageRemovalRequested = true;
+        imageBaseVersion = (row!['image_version'] as num).toInt();
+        imageChangeReady = false;
+      } else {
+        imageRemovalRequested = false;
+      }
+    });
+  }
+
+  Future<void> retryImageChange() async {
+    if (busy || !widget.gateway.current || selected == null || data == null) {
+      return;
+    }
+    final generation = epoch;
+    setState(() {
+      busy = true;
+      error = null;
+      notice = null;
+    });
+    try {
+      await _persistImageChange(
+        branch: '${data!['branch']}',
+        item: selected!,
+        expectedVersion:
+            imageBaseVersion ?? (row?['image_version'] as num?)?.toInt() ?? 0,
+      );
+      if (!mounted || generation != epoch) return;
+      setState(() {
+        error = null;
+        notice = t(
+          'تم حفظ الصورة وربطها بالكتالوج.',
+          'Image change was saved.',
+        );
+      });
+    } catch (e) {
+      if (mounted && generation == epoch) {
+        setState(() {
+          error = _friendlyImageError(e);
+          imageChangeReady = true;
+        });
+      }
+    } finally {
+      if (mounted && generation == epoch) setState(() => busy = false);
+    }
+    if (mounted && generation == epoch && !imageChangeReady && error == null) {
       await load();
     }
+  }
+
+  String _friendlyImageError(Object error) {
+    final code = error is PostgrestException ? error.code : null;
+    if (code == '42501') {
+      return t(
+        'لا تسمح صلاحية المالك برفع صورة لهذا الفرع أو العنصر.',
+        'The owner session cannot upload an image for this branch or item.',
+      );
+    }
+    if (code == '40001') {
+      return t(
+        'تغيرت الصورة بعد تحميلها. أعد تحميل العنصر ثم اختر الصورة مجددًا.',
+        'The image changed after loading. Reload the item and choose the image again.',
+      );
+    }
+    if (error is FormatException) {
+      return t(
+        'الصورة غير صالحة أو أكبر من الحد المسموح. اختر JPG أو PNG حتى 8 ميجابايت.',
+        'Invalid or oversized image. Choose a JPG or PNG up to 8 MB.',
+      );
+    }
+    return t(
+      'حُفظ العنصر، لكن تعذر تأكيد ربط الصورة. بياناتك محفوظة؛ أعد محاولة الصورة نفسها.',
+      'The item was saved, but the image change was not confirmed. Your data is preserved; retry the image change.',
+    );
+  }
+
+  void _clearStagedImage() {
+    setState(() {
+      stagedImageBytes = null;
+      imagePending = null;
+      imageRemovalRequested = false;
+      imageChangeReady = false;
+      imageBaseVersion = null;
+      error = null;
+      notice = null;
+    });
   }
 
   Future<void> save() async {
@@ -301,6 +434,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
         : null;
     final reason = fields['reason']!.text.trim();
     final existingStock = int.tryParse('${row?['stock_quantity'] ?? 0}') ?? 0;
+    final expectedImageVersion = (row?['image_version'] as num?)?.toInt() ?? 0;
     final requestedStock = kind == 'product'
         ? int.tryParse(number(fields['stock_quantity']!.text))
         : null;
@@ -484,6 +618,31 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
       pending = null;
       error = null;
       notice = t('تأكد حفظ بيانات الكتالوج.', 'Catalogue save was confirmed.');
+      final hasImageChange =
+          stagedImageBytes != null ||
+          imageRemovalRequested ||
+          imagePending != null;
+      if (hasImageChange) {
+        imageBaseVersion = expectedImageVersion;
+        imageChangeReady = true;
+        try {
+          await _persistImageChange(
+            branch: '${data!['branch']}',
+            item: result['item_id'] as String,
+            expectedVersion: expectedImageVersion,
+          );
+          if (error == null) {
+            notice = t(
+              'تم حفظ بيانات الكتالوج والصورة.',
+              'Catalogue details and image were saved.',
+            );
+          }
+        } catch (e) {
+          error = _friendlyImageError(e);
+          notice = null;
+          imageChangeReady = true;
+        }
+      }
       if (kind == 'product' &&
           requestedStock != null &&
           requestedStock != existingStock) {
@@ -949,8 +1108,8 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                   ('category', 'وصف التصنيف', 'Category description'),
                   (
                     'image_url',
-                    'رابط صورة الكتالوج HTTPS',
-                    'Catalogue image HTTPS URL',
+                    'رابط صورة خارجي اختياري HTTPS',
+                    'Optional external image URL (HTTPS)',
                   ),
                   ('reason', 'سبب التعديل', 'Reason for change'),
                 ])
@@ -978,6 +1137,12 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                         : TextInputType.text,
                     decoration: InputDecoration(
                       labelText: t(field.$2, field.$3),
+                      helperText: field.$1 == 'image_url'
+                          ? t(
+                              'اختياري؛ يمكنك اختيار صورة من الهاتف أو الكمبيوتر أدناه.',
+                              'Optional; choose a photo from your device below.',
+                            )
+                          : null,
                       floatingLabelBehavior: FloatingLabelBehavior.always,
                       alignLabelWithHint: true,
                       contentPadding: const EdgeInsetsDirectional.fromSTEB(
@@ -1080,43 +1245,76 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                       ),
                     ),
                 ],
-                if (row?['image_display_url'] is String)
-                  Image.network(
-                    row!['image_display_url'],
-                    height: 160,
-                    fit: BoxFit.contain,
-                    errorBuilder: (_, error, stack) =>
-                        const Icon(Icons.image_not_supported_outlined),
-                  ),
                 if (widget.gateway is OwnerCatalogMedia) ...[
                   Text(
                     t(
-                      'صور JPG/PNG حتى 8 ميجابايت؛ تُصغّر وتُنقّى قبل الرفع. احفظ الخدمة أو المنتج أولًا. الصورة تتغير فور الربط دون تعديل الأسعار.',
-                      'JPG/PNG up to 8 MB; resized and re-encoded before upload. Save the item first. Attaching updates the image without changing prices.',
+                      'اختر JPG/PNG حتى 8 ميجابايت قبل الحفظ؛ تظهر المعاينة ثم تُنقّى الصورة وتُرفع إلى مخزن خاص بعد إنشاء العنصر.',
+                      'Choose a JPG/PNG up to 8 MB before saving. Preview it here; it is sanitized and uploaded to private storage after the item is created.',
                     ),
                   ),
+                  if (stagedImageBytes != null)
+                    Image.memory(
+                      stagedImageBytes!,
+                      key: const ValueKey('owner_catalog_staged_image_preview'),
+                      height: 180,
+                      fit: BoxFit.contain,
+                    )
+                  else if (!imageRemovalRequested &&
+                      (row?['image_display_url'] is String ||
+                          fields['image_url']!.text.trim().startsWith(
+                            'https://',
+                          )))
+                    Image.network(
+                      '${row?['image_display_url'] ?? fields['image_url']!.text.trim()}',
+                      key: const ValueKey('owner_catalog_saved_image_preview'),
+                      height: 180,
+                      fit: BoxFit.contain,
+                      errorBuilder: (_, error, stack) =>
+                          const Icon(Icons.image_not_supported_outlined),
+                    ),
+                  if (imageRemovalRequested)
+                    Text(
+                      t(
+                        'ستُزال الصورة من العنصر عند حفظ التغيير؛ وتبقى النسخة التاريخية الخاصة محفوظة في سجل الصور.',
+                        'The image will be detached when saved; its private historical copy stays in the image audit history.',
+                      ),
+                    ),
                   OutlinedButton.icon(
-                    onPressed:
-                        selected != null &&
-                            !busy &&
-                            !invalid &&
-                            pending == null &&
-                            fields['reason']!.text.trim().length >= 5
-                        ? uploadImage
-                        : null,
+                    key: const ValueKey('owner_catalog_pick_image'),
+                    onPressed: editable ? chooseCatalogImage : null,
                     icon: const Icon(Icons.add_photo_alternate_outlined),
                     label: Text(
-                      imagePending != null
-                          ? t(
-                              'إعادة ربط نفس الصورة',
-                              'Retry same image attachment',
-                            )
-                          : t(
-                              'رفع صورة الخدمة أو المنتج',
-                              'Upload service or product image',
-                            ),
+                      stagedImageBytes != null ||
+                              row?['image_display_url'] is String ||
+                              fields['image_url']!.text.trim().isNotEmpty
+                          ? t('تغيير الصورة', 'Change image')
+                          : t('اختيار صورة', 'Choose image'),
                     ),
                   ),
+                  if (stagedImageBytes != null ||
+                      row?['image_version'] is num ||
+                      fields['image_url']!.text.trim().isNotEmpty)
+                    OutlinedButton.icon(
+                      key: const ValueKey('owner_catalog_remove_image'),
+                      onPressed: editable
+                          ? (stagedImageBytes != null
+                                ? _clearStagedImage
+                                : removeCatalogImage)
+                          : null,
+                      icon: const Icon(Icons.delete_outline),
+                      label: Text(t('إزالة الصورة', 'Remove image')),
+                    ),
+                  if (imageChangeReady || imagePending != null)
+                    FilledButton.icon(
+                      key: const ValueKey('owner_catalog_retry_image'),
+                      onPressed: busy || !widget.gateway.current
+                          ? null
+                          : retryImageChange,
+                      icon: const Icon(Icons.refresh),
+                      label: Text(
+                        t('إعادة محاولة الصورة', 'Retry image change'),
+                      ),
+                    ),
                 ],
                 SwitchListTile(
                   title: Text(t('نشط في الكاشير', 'Active in cashier')),
@@ -1134,8 +1332,14 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                 ),
                 FilledButton(
                   key: const ValueKey('owner_catalog_save'),
-                  onPressed: editable ? save : null,
-                  child: Text(t('حفظ الكتالوج', 'Save catalogue')),
+                  onPressed: editable
+                      ? (imageChangeReady ? retryImageChange : save)
+                      : null,
+                  child: Text(
+                    imageChangeReady
+                        ? t('إعادة محاولة الصورة', 'Retry image change')
+                        : t('حفظ الكتالوج', 'Save catalogue'),
+                  ),
                 ),
                 if (pending != null)
                   FilledButton(
