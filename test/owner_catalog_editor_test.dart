@@ -232,6 +232,56 @@ void main() {
     );
   }
 
+  testWidgets('publishing a product is persisted in the owner save payload', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(430, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final g = Gateway();
+    addTearDown(g.events.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: OwnerCatalogEditor(gateway: g),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add service or product'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('QA product').last);
+    await tester.pumpAndSettle();
+
+    final published = find.widgetWithText(
+      SwitchListTile,
+      'Published to customers',
+    );
+    await tester.scrollUntilVisible(
+      published,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<SwitchListTile>(published).value, isFalse);
+    await tester.tap(published);
+    await tester.pumpAndSettle();
+
+    final reason = find.byKey(const ValueKey('owner_catalog_reason'));
+    await tester.ensureVisible(reason);
+    await tester.enterText(reason, 'Publish catalogue item');
+    final save = find.byKey(const ValueKey('owner_catalog_save'));
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+
+    expect(g.saves, hasLength(1));
+    expect((g.saves.single['p_spec'] as Map)['is_public'], isTrue);
+    expect(find.text('Catalogue save was confirmed.'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('new service requires independent Sedan and SUV prices', (
     tester,
   ) async {
