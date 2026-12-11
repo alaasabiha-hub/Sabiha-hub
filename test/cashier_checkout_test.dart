@@ -31,6 +31,7 @@ class CheckoutGateway implements CashierCartGateway {
   double draftTotal = 114;
   bool stopWork = false, adjusted = false, unpaidStop = false;
   bool corruptCashReceiptOnce = false;
+  bool staleQuoteOnCheckoutRetry = false;
   double cashTendered = 114;
   double cashCollected = 0, cashChange = 0;
   double partialCollected = 0;
@@ -218,6 +219,15 @@ class CheckoutGateway implements CashierCartGateway {
       final failure = beforeReceiptFailure!;
       beforeReceiptFailure = null;
       throw failure;
+    }
+    if (name == 'cashier_checkout_draft_with_cash' &&
+        staleQuoteOnCheckoutRetry &&
+        mutations.where((m) => m['name'] == name).length > 1) {
+      throw const PostgrestException(
+        message:
+            'Prices, stock or classification changed; save and confirm again',
+        code: '55000',
+      );
     }
     if (waiting != null) return waiting!.future;
     Map<String, dynamic> result;
@@ -900,6 +910,56 @@ void main() {
       expect(find.byKey(const ValueKey('checkout_retry')), findsNothing);
       expect(
         find.byKey(const ValueKey('cashier_payment_success_receipt')),
+        findsOneWidget,
+      );
+      expect(tester.takeException(), isNull);
+    },
+  );
+
+  testWidgets(
+    'compact payment can reconcile an uncertain checkout and show stale quote rejection',
+    (tester) async {
+      final gateway = CheckoutGateway()
+        ..draftTotal = 35
+        ..unboundSubject = true
+        ..cashTendered = 100
+        ..beforeReceiptFailure = TimeoutException('gateway timed out')
+        ..staleQuoteOnCheckoutRetry = true;
+      await mount(tester, gateway, 'en', 390, compactPayment: true);
+
+      await tester.tap(find.byKey(const ValueKey('cashier_payment_confirm')));
+      await tester.pumpAndSettle();
+      expect(gateway.mutations, hasLength(1));
+      expect(gateway.cashLedgerEntries, 0);
+      expect(
+        find.byKey(const ValueKey('cashier_payment_reconcile')),
+        findsOneWidget,
+      );
+      expect(
+        tester
+            .widget<FilledButton>(
+              find.byKey(const ValueKey('cashier_payment_reconcile')),
+            )
+            .onPressed,
+        isNotNull,
+      );
+
+      await tester.tap(find.byKey(const ValueKey('cashier_payment_reconcile')));
+      await tester.pumpAndSettle();
+
+      expect(gateway.checkoutStatusReads, 1);
+      expect(gateway.mutations, hasLength(2));
+      expect(gateway.mutations.first, gateway.mutations.last);
+      expect(gateway.paid, isFalse);
+      expect(gateway.cashLedgerEntries, 0);
+      expect(
+        find.byKey(const ValueKey('cashier_payment_reconcile')),
+        findsNothing,
+      );
+      expect(
+        find.textContaining(
+          'No payment was recorded: price, stock, or classification changed',
+        ),
         findsOneWidget,
       );
       expect(tester.takeException(), isNull);
