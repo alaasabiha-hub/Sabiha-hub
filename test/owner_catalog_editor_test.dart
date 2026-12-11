@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,16 +8,20 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sabiha_hub/owner_catalog_editor.dart';
 import 'package:sabiha_hub/owner_tax_invoice_settings.dart';
+import 'package:sabiha_hub/catalog_media.dart';
 
 class Gateway implements OwnerTaxGateway {
   bool live = true;
   bool duplicateItems = false;
   bool failCatalogSave = false;
   bool missingSuvRate = false;
+  bool itemHasImage = false;
   final events = StreamController<void>.broadcast();
   final saves = <Map<String, dynamic>>[];
   final vehicleClassSaves = <Map<String, dynamic>>[];
   final stockCounts = <Map<String, dynamic>>[];
+  final imageAttachments = <Map<String, dynamic>>[];
+  final imageRemovals = <Map<String, dynamic>>[];
   @override
   bool get current => live;
   @override
@@ -72,6 +78,7 @@ class Gateway implements OwnerTaxGateway {
             'is_public': false,
             'category': null,
             'image_url': null,
+            if (itemHasImage) 'image_version': 1,
             'revision': 'one',
           },
           if (duplicateItems)
@@ -106,11 +113,37 @@ class Gateway implements OwnerTaxGateway {
       vehicleClassSaves.add(params);
       return {'class_code': params['p_code']};
     }
+    if (name == 'attach_owner_catalog_image') {
+      imageAttachments.add(params);
+      return {'item_id': params['p_item'], 'version': 1};
+    }
+    if (name == 'remove_owner_catalog_image') {
+      imageRemovals.add(params);
+      return {'item_id': params['p_item'], 'image_removed': true};
+    }
     if (name == 'count_inventory_stock') {
       stockCounts.add(params);
       return {'movement_id': 'movement'};
     }
     throw StateError('Unexpected action');
+  }
+}
+
+class MediaGateway extends Gateway implements OwnerCatalogMedia {
+  Uint8List? pickedImage;
+  final imageUploads = <({String branch, String item, Uint8List bytes})>[];
+
+  @override
+  Future<Uint8List?> pickImage() async => pickedImage;
+
+  @override
+  Future<String> uploadImage(
+    String branch,
+    String item,
+    Uint8List bytes,
+  ) async {
+    imageUploads.add((branch: branch, item: item, bytes: bytes));
+    return '$branch/$item/test.png';
   }
 }
 
@@ -282,6 +315,134 @@ void main() {
     expect((g.saves.single['p_spec'] as Map)['staffing_units'], 2);
     expect(tester.takeException(), isNull);
   });
+
+  testWidgets('new service can preview an image before its first save', (
+    tester,
+  ) async {
+    tester.view.physicalSize = const Size(430, 1000);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final bytes = base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/B9sAAAAASUVORK5CYII=',
+    );
+    final g = MediaGateway()..pickedImage = Uint8List.fromList(bytes);
+    addTearDown(g.events.close);
+    await tester.pumpWidget(
+      MaterialApp(
+        locale: const Locale('en'),
+        supportedLocales: const [Locale('ar'), Locale('en')],
+        localizationsDelegates: GlobalMaterialLocalizations.delegates,
+        home: OwnerCatalogEditor(gateway: g),
+      ),
+    );
+    await tester.pumpAndSettle();
+    Future<void> enter(String key, String value) async {
+      final field = find.byKey(ValueKey('owner_catalog_$key'));
+      await tester.ensureVisible(field);
+      await tester.enterText(field, value);
+    }
+
+    await enter('name', 'خدمة تجريبية');
+    await enter('name_en', 'QA image service');
+    await enter('price', '100');
+    await enter('duration_minutes', '60');
+    await enter('staffing_units', '1');
+    await enter('reason', 'QA catalog image');
+    final sedan = find.byKey(const ValueKey('owner_vehicle_price_sedan'));
+    await tester.scrollUntilVisible(
+      sedan,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.enterText(sedan, '120');
+    final suv = find.byKey(const ValueKey('owner_vehicle_price_suv'));
+    await tester.ensureVisible(suv);
+    await tester.enterText(suv, '150');
+    final chooseImage = find.byKey(const ValueKey('owner_catalog_pick_image'));
+    await tester.scrollUntilVisible(
+      chooseImage,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    expect(tester.widget<OutlinedButton>(chooseImage).onPressed, isNotNull);
+    await tester.tap(chooseImage);
+    await tester.pumpAndSettle();
+    expect(
+      find.byKey(const ValueKey('owner_catalog_staged_image_preview')),
+      findsOneWidget,
+    );
+    final save = find.byKey(const ValueKey('owner_catalog_save'));
+    await tester.scrollUntilVisible(
+      save,
+      220,
+      scrollable: find.byType(Scrollable).first,
+    );
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+
+    expect(g.saves.single['p_item'], isNull);
+    expect(g.imageUploads.single.branch, 'branch');
+    expect(g.imageUploads.single.item, 'created-service');
+    expect(g.imageAttachments.single['p_item'], 'created-service');
+    expect(g.imageAttachments.single['p_expected_version'], 0);
+    expect(g.imageAttachments.single['p_reason'], 'QA catalog image');
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+    'existing private image can be detached with owner audit reason',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final g = MediaGateway()..itemHasImage = true;
+      addTearDown(g.events.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('en'),
+          supportedLocales: const [Locale('ar'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: OwnerCatalogEditor(gateway: g),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(
+        find.byKey(const ValueKey('owner_catalog_edit_product')),
+      );
+      await tester.pumpAndSettle();
+      final remove = find.byKey(const ValueKey('owner_catalog_remove_image'));
+      await tester.scrollUntilVisible(
+        remove,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.ensureVisible(remove);
+      expect(tester.widget<OutlinedButton>(remove).onPressed, isNotNull);
+      await tester.tap(remove);
+      await tester.pumpAndSettle();
+      final reason = find.byKey(const ValueKey('owner_catalog_reason'));
+      await tester.scrollUntilVisible(
+        reason,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(reason, 'QA detach image');
+      final save = find.byKey(const ValueKey('owner_catalog_save'));
+      await tester.scrollUntilVisible(
+        save,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(g.imageRemovals.single['p_item'], 'product');
+      expect(g.imageRemovals.single['p_expected_version'], 1);
+      expect(g.imageRemovals.single['p_reason'], 'QA detach image');
+      expect(tester.takeException(), isNull);
+    },
+  );
 
   testWidgets('adding a vehicle class requires and sends its audit reason', (
     tester,
