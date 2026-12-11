@@ -31,8 +31,10 @@ int? documentDaysRemaining(String? date, DateTime today) {
   ).difference(DateTime.utc(today.year, today.month, today.day)).inDays;
 }
 
-// The QA Auth project is configured for six-digit email OTPs.
-bool isValidEmailOtp(String code) => RegExp(r'^\d{6}$').hasMatch(code);
+// Supabase projects can be configured with either six- or eight-digit email
+// OTPs. Accept both so Production recovery and QA signup use the same screen.
+bool isValidEmailOtp(String code) =>
+    RegExp(r'^(?:\d{6}|\d{8})$').hasMatch(code);
 
 String newOrderRequestId() {
   final bytes = List.generate(16, (_) => Random.secure().nextInt(256));
