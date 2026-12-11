@@ -121,15 +121,11 @@ Future<Uint8List> prepareCatalogImage(Uint8List bytes) async {
 }
 
 abstract class OwnerCatalogMedia {
-  Future<String?> uploadImage(String branch, String item);
+  Future<Uint8List?> pickImage();
+  Future<String> uploadImage(String branch, String item, Uint8List bytes);
 }
 
-Future<String?> pickAndUploadCatalogImage(
-  SupabaseClient client,
-  String branch,
-  String item,
-  bool Function() current,
-) async {
+Future<Uint8List?> pickAndPrepareCatalogImage() async {
   final file = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: ['jpg', 'jpeg', 'png'],
@@ -139,7 +135,16 @@ Future<String?> pickAndUploadCatalogImage(
   if (size == null || size > 8 * 1024 * 1024) {
     throw const FormatException('Image size limit');
   }
-  final bytes = await prepareCatalogImage(await file.readAsBytes());
+  return prepareCatalogImage(await file.readAsBytes());
+}
+
+Future<String> uploadPreparedCatalogImage(
+  SupabaseClient client,
+  String branch,
+  String item,
+  Uint8List bytes,
+  bool Function() current,
+) async {
   if (!current()) throw StateError('Session changed');
   final path = '$branch/$item/${newOrderRequestId()}.png';
   await client.storage
