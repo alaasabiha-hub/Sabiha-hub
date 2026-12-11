@@ -84,7 +84,10 @@ class AppConfig {
     final route = rawRoute.isEmpty || rawRoute.startsWith('/')
         ? rawRoute
         : '/$rawRoute';
-    if (route == '/staff-home' ||
+    if (pageUri.queryParameters['auth'] == 'staff-invite' ||
+        pageUri.queryParameters['auth'] == 'password-recovery' ||
+        route == '/staff-invite' ||
+        route == '/staff-home' ||
         route == '/staff-login' ||
         route.startsWith('/staff/') ||
         route.startsWith('/owner/') ||
@@ -118,6 +121,9 @@ class AppConfig {
   );
 
   static const _qaProjectHost = 'aspijgoujajgyfgvdcav.supabase.co';
+  static const _productionProjectHost = 'cujfeqsuanwxobtupxaz.supabase.co';
+  static const productionStaffRecoveryUrl =
+      'https://sabiha-hub.pages.dev/?auth=password-recovery';
   static const _qaPasswordRecoveryHost =
       'sabiha-hub-qa-password-reset.pages.dev';
   static const qaPasswordRecoveryUrl = String.fromEnvironment(
@@ -159,14 +165,18 @@ class AppConfig {
 
   static bool get isQaStaging => isQaStagingFor();
 
-  /// A standalone cashier may run against the isolated local Supabase stack
-  /// for end-to-end QA. Remote hosts remain restricted to the explicitly
-  /// approved hosted QA project.
+  /// A standalone cashier may run against local Supabase for end-to-end QA,
+  /// the explicitly approved hosted QA project, or the exact Production
+  /// project. Every other remote host is rejected before Auth starts.
   static bool cashierKioskEnvironmentAllowedFor({
     String url = supabaseUrl,
     String appEnvironment = environment,
   }) {
     if (isQaStagingFor(url: url, appEnvironment: appEnvironment)) return true;
+    if (appEnvironment == 'production' &&
+        Uri.tryParse(url)?.host.toLowerCase() == _productionProjectHost) {
+      return true;
+    }
     final uri = Uri.tryParse(url);
     return appEnvironment == 'local' &&
         uri?.scheme == 'http' &&
@@ -183,6 +193,18 @@ class AppConfig {
       qaPosSimulationEnabledFor(enabled: qaPosSimulationMode);
 
   static Uri? get qaPasswordRecoveryPage => passwordRecoveryPageFor();
+
+  /// Use the exact Production callback only for the Production Supabase
+  /// project. QA and local Auth remain isolated from the live owner account.
+  static Uri? staffPasswordRecoveryRedirectFor({String url = supabaseUrl}) {
+    if (Uri.tryParse(url)?.host.toLowerCase() != _productionProjectHost) {
+      return null;
+    }
+    return Uri.parse(productionStaffRecoveryUrl);
+  }
+
+  static Uri? get staffPasswordRecoveryRedirect =>
+      staffPasswordRecoveryRedirectFor();
 
   static String? validate({
     String url = supabaseUrl,
@@ -212,6 +234,10 @@ class AppConfig {
           localHosts.contains(uri.host)) {
         return 'نسخة Staging تتطلب عنوان QA بعيدًا ومصرحًا به.';
       }
+    } else if (appEnvironment == 'production') {
+      if (uri.scheme != 'https' || uri.host != _productionProjectHost) {
+        return 'نسخة Production تتطلب مشروع Supabase الرسمي فقط.';
+      }
     } else {
       return 'بيئة التطبيق غير معروفة؛ تم إيقاف الاتصال بقاعدة البيانات.';
     }
@@ -225,10 +251,15 @@ class AppConfig {
     if (key.trim().isEmpty) {
       return appEnvironment == 'staging'
           ? 'أضف مفتاح Supabase Publishable الخاص ببيئة QA.'
+          : appEnvironment == 'production'
+          ? 'أضف مفتاح Supabase Publishable الخاص ببيئة Production.'
           : 'أضف مفتاح Supabase المحلي إلى إعدادات التشغيل.';
     }
     if (appEnvironment == 'staging' && !_isPublishableClientKey(key)) {
       return 'استخدم مفتاح QA العام فقط؛ مفاتيح الخدمة مرفوضة.';
+    }
+    if (appEnvironment == 'production' && !_isPublishableClientKey(key)) {
+      return 'استخدم مفتاح Production العام فقط؛ مفاتيح الخدمة مرفوضة.';
     }
     final segments = key.split('.');
     if (segments.length == 3) {
