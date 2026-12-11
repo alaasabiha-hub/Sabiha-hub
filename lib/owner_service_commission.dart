@@ -9,18 +9,47 @@ import 'dropdown_options.dart';
 import 'invoices.dart' show matchesInitialAuthReplay;
 import 'workflow.dart' show newOrderRequestId;
 
+bool serviceCommissionAuthEventChangesIdentity({
+  required AuthChangeEvent event,
+  required String? capturedUserId,
+  required String? nextUserId,
+}) =>
+    ownerTaxAuthEventChangesIdentity(
+      event: event,
+      capturedUserId: capturedUserId,
+      nextUserId: nextUserId,
+    );
+
+bool serviceCommissionSessionIsCurrent({
+  required String? capturedUserId,
+  required bool hasCurrentSession,
+  required String? currentUserId,
+}) =>
+    capturedUserId != null &&
+    hasCurrentSession &&
+    currentUserId == capturedUserId;
+
 class ServiceCommissionGateway implements OwnerTaxGateway {
   ServiceCommissionGateway(this.client) : session = client.auth.currentSession;
   final SupabaseClient client;
   final Session? session;
   @override
-  bool get current =>
-      session != null &&
-      client.auth.currentSession?.accessToken == session!.accessToken &&
-      client.auth.currentUser?.id == session!.user.id;
+  bool get current => serviceCommissionSessionIsCurrent(
+    capturedUserId: session?.user.id,
+    hasCurrentSession: client.auth.currentSession != null,
+    currentUserId: client.auth.currentUser?.id,
+  );
   @override
   Stream<void> get changes => client.auth.onAuthStateChange
-      .where((e) => !matchesInitialAuthReplay(e, session))
+      .where(
+        (e) =>
+            !matchesInitialAuthReplay(e, session) &&
+            serviceCommissionAuthEventChangesIdentity(
+              event: e.event,
+              capturedUserId: session?.user.id,
+              nextUserId: e.session?.user.id,
+            ),
+      )
       .map((_) {});
   @override
   Future<Map<String, dynamic>> call(
