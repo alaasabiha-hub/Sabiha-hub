@@ -32,11 +32,11 @@ The owner UI save/publish/photo workflow was not replayed in an authenticated Pr
 
 The six implementation, test, and migration files in `source-overlay/` are the versions saved on GitHub branch `codex/qa-final-readiness-20261206`. Production deployment URLs above point to Cloudflare Pages; the preview deployment IDs are `f566ee83` (web) and `209c66a7` (cashier).
 
+## Production deployment follow-up — 11 December 2026
 
-## Follow-up: owner controls disabled after token renewal
-
-A further root cause was found in the owner catalogue/commission gateway: it compared the captured access token with the refreshed token and invalidated the owner screen for every Auth event. A same-user access-token refresh could therefore disable the catalogue fields and the image picker even though the authenticated owner identity had not changed. The gateway now binds to the authenticated user ID and invalidates only on sign-out or identity switch. Server-side owner and branch authorization remain unchanged.
-
-A widget test now confirms that enabling **Published to customers** is sent as `is_public=true` in the audited catalogue save request. The existing Production row remains unpublished until the owner uses that control in an authenticated session.
-
-Production browser cache headers for the index, Flutter bootstrap, service worker, version manifest, and app bundle are `max-age=0, must-revalidate`. The published service worker and version manifest matched the built files; after deployment the web page must be hard-reloaded once to replace an already-open tab controlled by the prior worker.
+- Root cause of the disabled owner controls: the catalog gateway treated any access-token rotation as a changed login. Supabase token refresh therefore marked the editor invalid even when the same owner remained authenticated. The gateway now keeps the screen current while the same Auth user still has a session; it still invalidates on sign-out or a different user. Server-side authorization was not changed.
+- Published the fixed Production web build to the existing Cloudflare Pages site. Deployment: https://20a76ec4.sabiha-hub.pages.dev/; official URL: https://sabiha-hub.pages.dev/. The standalone cashier deployment was not changed.
+- After a hard reload, the official customer site rendered the Sabiha Hub home/offer screen. The downloaded Production main.dart.js SHA-256 equals the local build (963ab3ef7803c5e14a720c2986aeb810f68d60c36217348ba7c75b05b98c92bb). The deployed Flutter service worker also matches (a131df5ca46154cc4eb79044f7f5a14029c2f8bfccf8cef34e3ec3b5a9f5a88c). The index, worker, version manifest, and bootstrap use Cache-Control: public, max-age=0, must-revalidate.
+- Production is ACTIVE_HEALTHY. A read-only database check found the active service “غسيل داخلي” is still is_public=false, with sedan=80 and suv=100. These are the two active vehicle classes in Production, and the service has a price row for each. No SQL or publication setting was changed. The customer-visible publication toggle still needs the owner's authenticated save.
+- The existing catalog-images bucket is private, PNG-only, and limited to 2 MB. Its owner authorization policies were inspected and not broadened. Local widget tests cover image selection/preview before save and is_public=true in the save payload; the actual Production upload and publish transaction could not be exercised because the owner browser is still at password-recovery verification step 2 of 3 and requires the owner's one-time code.
+- Temporary Cloudflare Pages credentials were removed after deployment; the token list showed no remaining API tokens and the clipboard was cleared. No database migration, real payment, ETA action, or cashier deployment was performed during this follow-up.
