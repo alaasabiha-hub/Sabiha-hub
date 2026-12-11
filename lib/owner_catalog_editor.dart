@@ -61,6 +61,7 @@ class OwnerCatalogEditor extends StatefulWidget {
 }
 
 class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
+  final scrollController = ScrollController();
   Map<String, dynamic>? data, pending, imagePending, stockPending;
   final items = <Map<String, dynamic>>[];
   String? selected, error, notice;
@@ -87,6 +88,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
       key: TextEditingController(),
   };
   final vehiclePriceFields = <String, TextEditingController>{};
+  final vehicleClassDialogControllers = <TextEditingController>[];
   StreamSubscription<void>? subscription;
   bool get ar => Localizations.localeOf(context).languageCode == 'ar';
   String t(String a, String e) => ar ? a : e;
@@ -136,7 +138,22 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     for (final c in vehiclePriceFields.values) {
       c.dispose();
     }
+    for (final c in vehicleClassDialogControllers) {
+      c.dispose();
+    }
+    scrollController.dispose();
     super.dispose();
+  }
+
+  void _revealFeedback() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !scrollController.hasClients) return;
+      scrollController.animateTo(
+        0,
+        duration: const Duration(milliseconds: 180),
+        curve: Curves.easeOut,
+      );
+    });
   }
 
   void choose(String? id) {
@@ -267,6 +284,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
 
   Future<void> save() async {
     if (!widget.gateway.current || busy || invalid) return;
+    _revealFeedback();
     final generation = epoch;
     final arabicName = fields['name']!.text.trim();
     final englishName = fields['name_en']!.text.trim();
@@ -627,57 +645,90 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     final code = TextEditingController();
     final arabic = TextEditingController();
     final english = TextEditingController();
+    final auditReason = TextEditingController(text: fields['reason']!.text);
+    vehicleClassDialogControllers.addAll([code, arabic, english, auditReason]);
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (dialogContext) => AlertDialog(
-        title: Text(t('إضافة فئة سيارة', 'Add vehicle class')),
-        content: SizedBox(
-          width: 440,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              TextField(
-                controller: code,
-                decoration: InputDecoration(
-                  labelText: t(
-                    'رمز ثابت (مثل pickup)',
-                    'Stable code (e.g. pickup)',
+      builder: (dialogContext) => StatefulBuilder(
+        builder: (dialogContext, setDialogState) => AlertDialog(
+          title: Text(t('إضافة فئة سيارة', 'Add vehicle class')),
+          content: SizedBox(
+            width: 440,
+            child: SingleChildScrollView(
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextField(
+                    key: const ValueKey('owner_vehicle_class_code'),
+                    controller: code,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: t(
+                        'رمز ثابت (مثل pickup)',
+                        'Stable code (e.g. pickup)',
+                      ),
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                    ),
                   ),
-                ),
+                  TextField(
+                    key: const ValueKey('owner_vehicle_class_name_ar'),
+                    controller: arabic,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: t('الاسم بالعربية', 'Arabic name'),
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                    ),
+                  ),
+                  TextField(
+                    key: const ValueKey('owner_vehicle_class_name_en'),
+                    controller: english,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: t('الاسم بالإنجليزية', 'English name'),
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                    ),
+                  ),
+                  TextField(
+                    key: const ValueKey('owner_vehicle_class_reason'),
+                    controller: auditReason,
+                    onChanged: (_) => setDialogState(() {}),
+                    decoration: InputDecoration(
+                      labelText: t(
+                        'سبب تعديل لا يقل عن 5 أحرف',
+                        'Audit reason (at least 5 characters)',
+                      ),
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                    ),
+                  ),
+                ],
               ),
-              TextField(
-                controller: arabic,
-                decoration: InputDecoration(
-                  labelText: t('الاسم بالعربية', 'Arabic name'),
-                ),
-              ),
-              TextField(
-                controller: english,
-                decoration: InputDecoration(
-                  labelText: t('الاسم بالإنجليزية', 'English name'),
-                ),
-              ),
-            ],
+            ),
           ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(dialogContext, false),
+              child: Text(t('إلغاء', 'Cancel')),
+            ),
+            FilledButton(
+              key: const ValueKey('owner_vehicle_class_continue'),
+              onPressed:
+                  RegExp(r'^[a-z][a-z0-9_]{1,39}$')
+                          .hasMatch(code.text.trim().toLowerCase()) &&
+                      arabic.text.trim().isNotEmpty &&
+                      english.text.trim().isNotEmpty &&
+                      auditReason.text.trim().length >= 5
+                  ? () => Navigator.pop(dialogContext, true)
+                  : null,
+              child: Text(t('حفظ الفئة', 'Save class')),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(dialogContext, false),
-            child: Text(t('إلغاء', 'Cancel')),
-          ),
-          FilledButton(
-            onPressed: () => Navigator.pop(dialogContext, true),
-            child: Text(t('متابعة', 'Continue')),
-          ),
-        ],
       ),
     );
     if (confirmed != true || !mounted || !widget.gateway.current) {
-      code.dispose();
-      arabic.dispose();
-      english.dispose();
       return;
     }
+    _revealFeedback();
     final id = newOrderRequestId();
     final generation = epoch;
     setState(() => busy = true);
@@ -688,20 +739,29 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
         'p_name_ar': arabic.text.trim(),
         'p_name_en': english.text.trim(),
         'p_active': true,
-        'p_reason': fields['reason']!.text.trim(),
+        'p_reason': auditReason.text.trim(),
       });
-      if (mounted && generation == epoch) error = null;
-    } catch (_) {
       if (mounted && generation == epoch) {
-        error = t(
-          'تعذر حفظ الفئة. اكتب سبب التعديل أولًا وتأكد من الرمز والأسماء.',
-          'Could not save the class. Enter an audit reason and check the code and names.',
+        error = null;
+        notice = t(
+          'تم حفظ فئة السيارة بنجاح.',
+          'Vehicle class saved successfully.',
         );
       }
+    } catch (e) {
+      if (mounted && generation == epoch) {
+        notice = null;
+        error = e is PostgrestException && e.code == '42501'
+            ? t(
+                'تحتاج إلى جلسة مالك نشطة لهذا الفرع.',
+                'An active owner session for this branch is required.',
+              )
+            : t(
+                'تعذر حفظ الفئة. تحقق من الرمز والأسماء وسبب التعديل (5 أحرف على الأقل).',
+                'Could not save the class. Check the code, names, and audit reason (at least 5 characters).',
+              );
+      }
     } finally {
-      code.dispose();
-      arabic.dispose();
-      english.dispose();
       if (mounted && generation == epoch) setState(() => busy = false);
     }
     if (mounted && generation == epoch && error == null) await load();
@@ -717,6 +777,7 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
     body: invalid
         ? Center(child: Text(t('أعد تسجيل الدخول.', 'Sign in again.')))
         : ListView(
+            controller: scrollController,
             padding: const EdgeInsets.all(16),
             children: [
               if (busy) const LinearProgressIndicator(),
@@ -917,6 +978,14 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                         : TextInputType.text,
                     decoration: InputDecoration(
                       labelText: t(field.$2, field.$3),
+                      floatingLabelBehavior: FloatingLabelBehavior.always,
+                      alignLabelWithHint: true,
+                      contentPadding: const EdgeInsetsDirectional.fromSTEB(
+                        14,
+                        20,
+                        14,
+                        14,
+                      ),
                     ),
                   ),
                 if (kind == 'service') ...[
@@ -962,6 +1031,13 @@ class _OwnerCatalogEditorState extends State<OwnerCatalogEditor> {
                       decoration: InputDecoration(
                         labelText:
                             '${ar ? vehicleClass['name_ar'] : vehicleClass['name_en']} · EGP',
+                        floatingLabelBehavior: FloatingLabelBehavior.always,
+                        contentPadding: const EdgeInsetsDirectional.fromSTEB(
+                          14,
+                          20,
+                          14,
+                          14,
+                        ),
                       ),
                     ),
                 ],
