@@ -165,14 +165,18 @@ class AppConfig {
 
   static bool get isQaStaging => isQaStagingFor();
 
-  /// A standalone cashier may run against the isolated local Supabase stack
-  /// for end-to-end QA. Remote hosts remain restricted to the explicitly
-  /// approved hosted QA project.
+  /// A standalone cashier may run against local Supabase for end-to-end QA,
+  /// the explicitly approved hosted QA project, or the exact Production
+  /// project. Every other remote host is rejected before Auth starts.
   static bool cashierKioskEnvironmentAllowedFor({
     String url = supabaseUrl,
     String appEnvironment = environment,
   }) {
     if (isQaStagingFor(url: url, appEnvironment: appEnvironment)) return true;
+    if (appEnvironment == 'production' &&
+        Uri.tryParse(url)?.host.toLowerCase() == _productionProjectHost) {
+      return true;
+    }
     final uri = Uri.tryParse(url);
     return appEnvironment == 'local' &&
         uri?.scheme == 'http' &&
