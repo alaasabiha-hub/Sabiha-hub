@@ -2,7 +2,60 @@ import 'dart:typed_data';
 import 'dart:ui' as ui;
 
 import 'package:file_picker/file_picker.dart';
+import 'package:flutter/material.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+
+/// Displays an authorized, short-lived catalogue image with a safe fallback.
+/// URLs are presentation-only signed URLs returned by [enrichCatalogImages].
+class CatalogImageThumbnail extends StatelessWidget {
+  const CatalogImageThumbnail({
+    super.key,
+    required this.imageUrl,
+    required this.fallbackIcon,
+    required this.fallbackColor,
+    required this.width,
+    required this.height,
+    this.cacheWidth,
+    this.borderRadius = 10,
+  });
+
+  final String? imageUrl;
+  final IconData fallbackIcon;
+  final Color fallbackColor;
+  final double width;
+  final double height;
+  final int? cacheWidth;
+  final double borderRadius;
+
+  @override
+  Widget build(BuildContext context) {
+    final url = imageUrl?.trim() ?? '';
+    final fallback = Icon(
+      fallbackIcon,
+      color: fallbackColor,
+      size: (width < height ? width : height) * .55,
+    );
+    return ClipRRect(
+      borderRadius: BorderRadius.circular(borderRadius),
+      child: SizedBox(
+        width: width,
+        height: height,
+        child: url.isEmpty
+            ? fallback
+            : Image.network(
+                url,
+                width: width,
+                height: height,
+                fit: BoxFit.cover,
+                cacheWidth: cacheWidth,
+                frameBuilder: (context, child, frame, synchronous) =>
+                    frame == null && !synchronous ? fallback : child,
+                errorBuilder: (context, error, stackTrace) => fallback,
+              ),
+      ),
+    );
+  }
+}
 
 /// Decode, bound and re-encode: no original metadata, SVG or animated payload
 /// is uploaded. Full-size decode is avoided until dimensions are checked.
