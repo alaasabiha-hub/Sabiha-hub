@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 
+import 'app_config.dart';
 import 'pdf_font_assets.dart';
 
 Future<Uint8List> buildShiftPdf(
@@ -59,8 +60,16 @@ Future<Uint8List> buildShiftPdf(
     ],
     ['حركات نقدية', 'Cash movements net', '${t['cash_movements_net']} EGP'],
     ['نقدية متوقعة', 'Expected cash', '${t['expected_cash']} EGP'],
-    ['نقدية فعلية', 'Actual cash', '${t['actual_cash'] ?? '-'} EGP'],
-    ['فرق النقدية', 'Difference', '${t['difference'] ?? '-'} EGP'],
+    [
+      'نقدية فعلية',
+      'Actual cash',
+      t['actual_cash'] == null ? 'Not counted' : '${t['actual_cash']} EGP',
+    ],
+    [
+      'فرق النقدية',
+      'Difference',
+      t['difference'] == null ? '—' : '${t['difference']} EGP',
+    ],
   ];
   final status = switch (t['status']) {
     'open' => ('مفتوحة', 'Open'),
@@ -122,12 +131,14 @@ Future<Uint8List> buildShiftPdf(
         pw.Align(alignment: pw.Alignment.centerRight, child: ar('سبب الفرق')),
         en('Difference reason'),
         value('${t['difference_reason'] ?? '-'}'),
-        pw.SizedBox(height: 14),
-        pw.Align(
-          alignment: pw.Alignment.centerRight,
-          child: ar('نسخة محلية للاختبار', size: 10),
-        ),
-        en('Local test only', size: 10),
+        if (AppConfig.isQaStaging) ...[
+          pw.SizedBox(height: 14),
+          pw.Align(
+            alignment: pw.Alignment.centerRight,
+            child: ar('نسخة محلية للاختبار', size: 10),
+          ),
+          en('Local test only', size: 10),
+        ],
       ],
     ),
   );
