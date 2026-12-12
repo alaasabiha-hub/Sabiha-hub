@@ -3,7 +3,6 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
@@ -11,6 +10,7 @@ import 'api_retry_backoff.dart';
 import 'owner_sales_live.dart';
 
 import 'report_exports.dart';
+import 'file_save.dart';
 import 'inventory_purchasing.dart';
 import 'owner_resource_maintenance.dart';
 import 'app_config.dart';
@@ -684,7 +684,7 @@ class _AdminConsoleState extends State<AdminConsole> {
       };
       if (kind == 'xlsx') {
         final bytes = buildSalesReportWorkbook(snapshot, rtl: language == 'ar');
-        await FilePicker.saveFile(
+        await saveGeneratedFile(
           fileName: 'sabiha_admin_${day(start)}.xlsx',
           bytes: bytes,
           mimeType: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet',
@@ -700,7 +700,7 @@ class _AdminConsoleState extends State<AdminConsole> {
         if (kind == 'print') {
           await Printing.layoutPdf(onLayout: (_) => bytes);
         } else {
-          await FilePicker.saveFile(
+          await saveGeneratedFile(
             fileName: 'sabiha_admin_${day(start)}.pdf',
             bytes: bytes,
             mimeType: 'application/pdf',

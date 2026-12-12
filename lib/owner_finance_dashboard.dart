@@ -1,7 +1,6 @@
 import 'dart:math';
 
 import 'package:file_picker/file_picker.dart';
-import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
@@ -11,7 +10,7 @@ import 'owner_finance_pdf.dart';
 import 'owner_finance_excel.dart';
 import 'owner_financial_review_panel.dart';
 import 'owner_cash_flow_panel.dart';
-import 'report_download.dart';
+import 'file_save.dart';
 
 const _financeNavy = Color(0xff071a36);
 const _financeBlue = Color(0xff174b83);
@@ -1207,15 +1206,7 @@ class _OwnerFinanceDashboardState extends State<OwnerFinanceDashboardScreen> {
     required Uint8List bytes,
     required String mimeType,
   }) async {
-    if (kIsWeb) {
-      await downloadReportBytes(
-        bytes: bytes,
-        fileName: fileName,
-        mimeType: mimeType,
-      );
-      return;
-    }
-    await FilePicker.saveFile(
+    await saveGeneratedFile(
       fileName: fileName,
       bytes: bytes,
       mimeType: mimeType,

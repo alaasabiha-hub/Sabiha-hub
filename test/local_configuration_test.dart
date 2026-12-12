@@ -114,6 +114,33 @@ void main() {
     );
   });
 
+  test('invoice deep links retain the active surface of the current tab', () {
+    final invoiceUri = Uri.parse(
+      'https://sabiha-hub.pages.dev/?invoice=00000000-0000-4000-8000-000000000123',
+    );
+    const tabId = 'invoice-tab-0123456789abcdef';
+    const qaUrl = 'https://aspijgoujajgyfgvdcav.supabase.co';
+
+    expect(AppConfig.authSurfaceForUri(invoiceUri), 'customer');
+    expect(
+      AppConfig.authSurfaceForUri(invoiceUri, invoiceFallbackSurface: 'staff'),
+      'staff',
+    );
+    expect(
+      AppConfig.webAuthSessionStorageKeyFor(
+        qaUrl,
+        pageUri: invoiceUri,
+        tabId: tabId,
+        surfaceOverride: 'staff',
+      ),
+      'sb-v2-aspijgoujajgyfgvdcav-staff-$tabId-auth-token',
+    );
+    expect(
+      AppConfig.authSurfaceForUri(invoiceUri.replace(fragment: '/staff-home')),
+      'staff',
+    );
+  });
+
   test(
     'crossing between customer and staff surfaces reloads into its own slot',
     () {

@@ -4,12 +4,12 @@ import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'customer_care.dart' show uploadCareImage;
 import 'workflow.dart' show newOrderRequestId;
 import 'inspection_pdf.dart';
+import 'file_save.dart';
 import 'wash_reception.dart'
     show WashReceptionScreen, WalkInReceptionDetailsScreen;
 import 'cashier_shifts.dart';
@@ -372,7 +372,7 @@ class _InspectionVisitScreenState extends State<InspectionVisitScreen> {
         font.buffer.asUint8List(),
         logo.buffer.asUint8List(),
       );
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         fileName: 'Sabiha-inspection-${inspection['inspection_id']}.pdf',
         bytes: bytes,
         mimeType: 'application/pdf',

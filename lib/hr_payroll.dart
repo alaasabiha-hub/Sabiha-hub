@@ -1,13 +1,13 @@
 import 'dart:convert';
 import 'dart:math';
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'hr_payroll_export.dart';
+import 'file_save.dart';
 
 abstract class HrGateway {
   Future<Map<String, dynamic>> action(String action, Map<String, dynamic> data);
@@ -565,7 +565,7 @@ class _HrPayrollScreenState extends State<HrPayrollScreen> {
         arabic: ar,
         includeOwnerAuditDetails: widget.owner,
       );
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         fileName:
             'sabiha_payroll_${payroll['from_date'] ?? 'period'}_${payroll['to_date'] ?? 'period'}.xlsx',
         bytes: bytes,

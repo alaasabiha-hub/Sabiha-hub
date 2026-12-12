@@ -69,24 +69,41 @@ class AppConfig {
     String supabaseUrl, {
     required Uri pageUri,
     required String tabId,
+    String? surfaceOverride,
   }) {
     final project = Uri.parse(supabaseUrl).host.split('.').first;
     if (project.isEmpty || !RegExp(r'^[a-zA-Z0-9_-]{16,80}$').hasMatch(tabId)) {
       throw const FormatException('Invalid Supabase session project');
     }
-    final surface = authSurfaceForUri(pageUri);
+    final surface = surfaceOverride ?? authSurfaceForUri(pageUri);
+    if (!const {'customer', 'staff'}.contains(surface)) {
+      throw const FormatException('Invalid web authentication surface');
+    }
     // v2 intentionally separates new sessions from legacy builds that shared
     // a copied sessionStorage tab id. This prevents an open old tab from
     // overwriting the isolated session written by the fixed build.
     return 'sb-v2-$project-$surface-$tabId-auth-token';
   }
 
-  static String authSurfaceForUri(Uri pageUri) {
+  static String authSurfaceForUri(
+    Uri pageUri, {
+    String invoiceFallbackSurface = 'customer',
+  }) {
     final fragment = Uri.tryParse(pageUri.fragment);
     final rawRoute = fragment?.path ?? '';
     final route = rawRoute.isEmpty || rawRoute.startsWith('/')
         ? rawRoute
         : '/$rawRoute';
+    // Invoice QR links keep the public root URL. When a QR opens in the same
+    // tab, retain that tab's last authenticated surface so a staff session is
+    // not silently replaced by the isolated customer Auth slot. A fresh tab
+    // falls back to the customer surface and remains subject to server-side
+    // invoice authorization.
+    if (pageUri.queryParameters.containsKey('invoice') &&
+        (route.isEmpty || route == '/') &&
+        const {'customer', 'staff'}.contains(invoiceFallbackSurface)) {
+      return invoiceFallbackSurface;
+    }
     if (route == '/staff-home' ||
         route == '/staff-login' ||
         route.startsWith('/staff/') ||

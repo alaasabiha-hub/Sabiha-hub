@@ -1,7 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
@@ -9,6 +8,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'invoices.dart' show buildInvoicePdf;
 import 'qa_tax_scenarios.dart';
+import 'file_save.dart';
 import 'qa_pos_tender_math.dart';
 import 'workflow.dart' show newOrderRequestId;
 
@@ -854,7 +854,7 @@ class _QaPosSimulationScreenState extends State<QaPosSimulationScreen> {
           onLayout: (_) async => bytes,
         );
       } else {
-        await FilePicker.saveFile(
+        await saveGeneratedFile(
           dialogTitle: t('حفظ إيصال QA التجريبي', 'Save QA simulation receipt'),
           fileName: '${receipt['invoice_number']}-QA-SIM-$paper.pdf',
           bytes: bytes,
