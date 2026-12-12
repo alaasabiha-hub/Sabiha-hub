@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:typed_data';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -6,6 +8,7 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:sabiha_hub/owner_catalog_editor.dart';
 import 'package:sabiha_hub/owner_tax_invoice_settings.dart';
+import 'package:sabiha_hub/catalog_media.dart';
 
 class Gateway implements OwnerTaxGateway {
   bool live = true;
@@ -15,6 +18,8 @@ class Gateway implements OwnerTaxGateway {
   final events = StreamController<void>.broadcast();
   final saves = <Map<String, dynamic>>[];
   final stockCounts = <Map<String, dynamic>>[];
+  final attachments = <Map<String, dynamic>>[];
+  final operations = <String>[];
   @override
   bool get current => live;
   @override
@@ -24,6 +29,7 @@ class Gateway implements OwnerTaxGateway {
     String name,
     Map<String, dynamic> params,
   ) async {
+    operations.add(name);
     if (name == 'get_owner_catalog_items') {
       return {
         'branch': 'branch',
@@ -105,11 +111,131 @@ class Gateway implements OwnerTaxGateway {
       stockCounts.add(params);
       return {'movement_id': 'movement'};
     }
+    if (name == 'attach_owner_catalog_image') {
+      attachments.add(params);
+      return {
+        'item_id': params['p_item'],
+        'version': params['p_expected_version'] + 1,
+      };
+    }
     throw StateError('Unexpected action');
   }
 }
 
+class ImageGateway extends Gateway implements OwnerCatalogMedia {
+  final imageBytes = Uint8List.fromList(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADUlEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC',
+    ),
+  );
+  final uploads = <({String branch, String item, String path})>[];
+
+  @override
+  Future<Uint8List?> pickImage() async => imageBytes;
+
+  @override
+  Future<String> uploadImage(
+    String branch,
+    String item,
+    Uint8List bytes,
+    String path,
+  ) async {
+    operations.add('storage_upload');
+    uploads.add((branch: branch, item: item, path: path));
+    return path;
+  }
+}
+
 void main() {
+  testWidgets(
+    'new catalogue image is previewed before save and attached after item creation',
+    (tester) async {
+      tester.view.physicalSize = const Size(430, 1000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final gateway = ImageGateway();
+      addTearDown(gateway.events.close);
+      await tester.pumpWidget(
+        MaterialApp(
+          locale: const Locale('ar'),
+          supportedLocales: const [Locale('ar'), Locale('en')],
+          localizationsDelegates: GlobalMaterialLocalizations.delegates,
+          home: OwnerCatalogEditor(gateway: gateway),
+        ),
+      );
+      await tester.pumpAndSettle();
+      await tester.enterText(
+        find.byKey(const ValueKey('owner_catalog_name')),
+        'غسيل جديد',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('owner_catalog_name_en')),
+        'New wash',
+      );
+      await tester.enterText(
+        find.byKey(const ValueKey('owner_catalog_price')),
+        '100',
+      );
+      final sedan = find.byKey(const ValueKey('owner_vehicle_price_sedan'));
+      await tester.scrollUntilVisible(
+        sedan,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(sedan, '100');
+      final suv = find.byKey(const ValueKey('owner_vehicle_price_suv'));
+      await tester.scrollUntilVisible(
+        suv,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(suv, '150');
+      final reason = find.byKey(const ValueKey('owner_catalog_reason'));
+      await tester.scrollUntilVisible(
+        reason,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.enterText(reason, 'Add catalogue image before save');
+      final chooseImage = find.text('اختيار صورة الخدمة أو المنتج');
+      await tester.scrollUntilVisible(
+        chooseImage,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(chooseImage);
+      await tester.pumpAndSettle();
+      expect(find.byType(Image), findsOneWidget);
+      expect(gateway.uploads, isEmpty);
+
+      final save = find.byKey(const ValueKey('owner_catalog_save'));
+      await tester.scrollUntilVisible(
+        save,
+        220,
+        scrollable: find.byType(Scrollable).first,
+      );
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(gateway.saves, hasLength(1));
+      expect(gateway.uploads, hasLength(1));
+      expect(gateway.attachments, hasLength(1));
+      expect(
+        gateway.operations.indexOf(
+          'save_owner_catalog_item_with_vehicle_prices',
+        ),
+        lessThan(gateway.operations.indexOf('storage_upload')),
+      );
+      expect(
+        gateway.operations.indexOf('storage_upload'),
+        lessThan(gateway.operations.indexOf('attach_owner_catalog_image')),
+      );
+      expect(gateway.attachments.single['p_item'], 'created-service');
+      expect(gateway.attachments.single['p_expected_version'], 0);
+      expect(tester.takeException(), isNull);
+    },
+  );
+
   testWidgets('duplicate catalogue IDs do not crash the item dropdown', (
     tester,
   ) async {
@@ -156,6 +282,19 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.text(ar ? 'منتج' : 'QA product').last);
         await tester.pumpAndSettle();
+        for (final key in [
+          'owner_catalog_name',
+          'owner_catalog_name_en',
+          'owner_catalog_price',
+        ]) {
+          final field = tester.widget<TextField>(find.byKey(ValueKey(key)));
+          expect(field.controller!.text, isNotEmpty, reason: key);
+          expect(
+            field.decoration!.floatingLabelBehavior,
+            FloatingLabelBehavior.always,
+            reason: key,
+          );
+        }
         final price = find.byKey(const ValueKey('owner_catalog_price'));
         await tester.ensureVisible(price);
         await tester.enterText(price, ar ? '٧٠' : '70');
