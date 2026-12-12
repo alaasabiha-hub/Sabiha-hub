@@ -2,12 +2,12 @@ import 'app_config.dart';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'branch_settings.dart';
 import 'delivery_support.dart';
 import 'shift_pdf.dart';
+import 'file_save.dart';
 import 'invoices.dart';
 import 'offline_customer_registration.dart';
 import 'offline_walk_in.dart';
@@ -306,7 +306,7 @@ class _CashierShiftsScreenState extends State<CashierShiftsScreen> {
         font.buffer.asUint8List(),
         logo.buffer.asUint8List(),
       );
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         fileName: 'Sabiha-shift-${s['shift_id']}.pdf',
         bytes: bytes,
         mimeType: 'application/pdf',

@@ -4,10 +4,10 @@ import 'dart:math' as math;
 import 'app_config.dart';
 import 'customer_visuals.dart';
 import 'invoice_presentation.dart';
+import 'file_save.dart';
 import 'payment_checkout.dart';
 
 import 'package:app_links/app_links.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:pdf/pdf.dart';
@@ -1151,17 +1151,22 @@ class InvoiceLinkCoordinator {
   static SupabaseClient? _client;
   static String? _pending;
   static bool _opening = false;
+  static bool _authenticationPrompted = false;
   static bool _authNavigationReady = false;
+  static VoidCallback? _onAuthenticationRequired;
   static const _origin = invoicePortalOriginFromBuild;
   static void initialize(
     SupabaseClient client,
-    GlobalKey<NavigatorState> navigator,
-  ) {
+    GlobalKey<NavigatorState> navigator, {
+    VoidCallback? onAuthenticationRequired,
+  }) {
     _client = client;
+    _onAuthenticationRequired = onAuthenticationRequired;
     _authNavigationReady = client.auth.currentUser != null;
     void receive(Uri uri) {
       final token = invoiceTokenFromInput(uri.toString());
       if (uri.scheme == 'sabiha-invoice' && token != null) {
+        if (_pending != token) _authenticationPrompted = false;
         _pending = token;
         flush(client, navigator);
         return;
@@ -1177,7 +1182,24 @@ class InvoiceLinkCoordinator {
                   uri.origin == configured.origin)) {
         return;
       }
-      _pending = invoiceTokenFromInput(uri.toString());
+      final nextToken = invoiceTokenFromInput(uri.toString());
+      if (_pending != nextToken) _authenticationPrompted = false;
+      _pending = nextToken;
+      // A cold QR link is delivered before MaterialApp's first frame. At that
+      // point `initialize` intentionally leaves navigation unready, so a
+      // signed-out visitor would otherwise remain on the home page forever.
+      // Mark navigation ready once the first route exists; flush() will send
+      // the visitor through the normal login flow and retain the pending
+      // token. Authorization still happens in the invoice RPC after login.
+      if (kIsWeb && client.auth.currentUser == null) {
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_client == client && navigator.currentState != null) {
+            _authNavigationReady = true;
+            flush(client, navigator);
+          }
+        });
+        return;
+      }
       flush(client, navigator);
     }
 
@@ -1214,12 +1236,24 @@ class InvoiceLinkCoordinator {
     SupabaseClient client,
     GlobalKey<NavigatorState> navigator,
   ) {
-    if (_pending == null ||
-        _opening ||
-        !_authNavigationReady ||
-        client.auth.currentUser == null) {
+    if (_pending == null || _opening || !_authNavigationReady) {
       return;
     }
+    if (client.auth.currentUser == null) {
+      if (!_authenticationPrompted && _onAuthenticationRequired != null) {
+        _authenticationPrompted = true;
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          if (_pending != null &&
+              !_opening &&
+              _authNavigationReady &&
+              client.auth.currentUser == null) {
+            _onAuthenticationRequired?.call();
+          }
+        });
+      }
+      return;
+    }
+    _authenticationPrompted = false;
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       if (navigator.currentState == null ||
           _opening ||
@@ -1938,7 +1972,7 @@ class _InvoiceDocumentsScreenState extends State<InvoiceDocumentsScreen> {
               document == null)) {
         throw StateError('Invoice authorization changed');
       }
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         dialogTitle: 'Invoice PDF',
         fileName: '${invoiceNumber(document!)}.pdf',
         bytes: bytes,

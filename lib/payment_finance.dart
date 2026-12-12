@@ -2,12 +2,12 @@ import 'dart:math';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'pdf_font_assets.dart';
+import 'file_save.dart';
 
 const _navy = Color(0xff071a36), _royal = Color(0xff174b83);
 String _money(dynamic v) => v == null ? '—' : (v as num).toStringAsFixed(2);
@@ -536,10 +536,11 @@ class _AnalyticsState extends State<AiPaymentAnalyticsScreen> {
         logo.buffer.asUint8List(),
         arabic: ar,
       );
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         dialogTitle: t('تصدير التحليل', 'Export analytics'),
         fileName: 'payment-analytics-${_date(from)}.pdf',
         bytes: bytes,
+        mimeType: 'application/pdf',
       );
     } catch (e) {
       if (mounted) {

@@ -1,6 +1,8 @@
 /// Native/test fallback for browser-only authentication isolation.
 Future<String?> claimSabihaWebAuthTabId() async => null;
 
+String resolveSabihaWebAuthSurface(Uri pageUri, String tabId) => 'customer';
+
 void reloadSabihaWebAuthSurface(String route) {}
 
 Map<String, Object?>? readCashierPinSession(

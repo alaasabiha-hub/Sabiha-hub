@@ -11,7 +11,6 @@ import 'dart:math' show min;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
 import 'api_retry_backoff.dart';
@@ -22,6 +21,7 @@ import 'cashier_branding.dart';
 import 'cashier_pin_entry.dart';
 import 'cashier_pin_keypad.dart';
 import 'cashier_checkout.dart';
+import 'file_save.dart';
 import 'cashier_shifts.dart';
 import 'service_work.dart';
 import 'owner_reports.dart';
@@ -2054,7 +2054,7 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
         arabic: arabic,
       );
       if (!active || generation != epoch) return;
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         dialogTitle: t('إيصال الاسترداد', 'Refund receipt'),
         fileName: '${receipt['refund_number']}.pdf',
         bytes: bytes,

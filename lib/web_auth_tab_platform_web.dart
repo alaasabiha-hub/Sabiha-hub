@@ -5,10 +5,12 @@ import 'dart:math';
 
 import 'package:web/web.dart' as web;
 
+import 'app_config.dart';
 import 'web_auth_tab_lease.dart';
 
 const _webAuthTabStorageKey = 'sabiha-hub-auth-tab-id';
 const _webAuthTabLockPrefix = 'sabiha-hub-auth-tab:';
+const _webAuthSurfaceStoragePrefix = 'sabiha-hub-auth-surface:';
 const _webAuthTabFallbackProbeWindow = Duration(milliseconds: 120);
 final Map<String, web.BroadcastChannel> _fallbackTabClaims = {};
 
@@ -45,6 +47,45 @@ Future<String?> claimSabihaWebAuthTabId() async {
     // namespace, use a memory-only id. This fails closed: it may require a
     // fresh sign-in after reload, but can never share another tab's Auth slot.
     return generate();
+  }
+}
+
+/// Selects the Auth surface for this tab. A QR link opened in an existing tab
+/// reuses that tab's last surface; a new/duplicated tab receives a fresh tab
+/// id and therefore defaults to the customer surface without inheriting the
+/// prior tab's authenticated identity.
+String resolveSabihaWebAuthSurface(Uri pageUri, String tabId) {
+  final storageKey = '$_webAuthSurfaceStoragePrefix$tabId';
+  try {
+    final storage = web.window.sessionStorage;
+    final previous = storage.getItem(storageKey);
+    final explicitRoute = Uri.tryParse(pageUri.fragment)?.path ?? '';
+    var invoiceFallback = previous;
+    if (pageUri.queryParameters.containsKey('invoice') &&
+        (explicitRoute.isEmpty || explicitRoute == '/') &&
+        !const {'customer', 'staff'}.contains(invoiceFallback)) {
+      // Migrate tabs already authenticated on a previous build before the
+      // per-tab surface marker existed. Only choose a role if exactly one of
+      // this tab's isolated slots is present; never merge the two sessions.
+      final project = Uri.parse(AppConfig.supabaseUrl).host.split('.').first;
+      final authStorage = web.window.localStorage;
+      final hasCustomer =
+          authStorage.getItem('sb-v2-$project-customer-$tabId-auth-token') !=
+          null;
+      final hasStaff =
+          authStorage.getItem('sb-v2-$project-staff-$tabId-auth-token') != null;
+      if (hasStaff != hasCustomer) {
+        invoiceFallback = hasStaff ? 'staff' : 'customer';
+      }
+    }
+    final surface = AppConfig.authSurfaceForUri(
+      pageUri,
+      invoiceFallbackSurface: invoiceFallback ?? 'customer',
+    );
+    storage.setItem(storageKey, surface);
+    return surface;
+  } catch (_) {
+    return AppConfig.authSurfaceForUri(pageUri);
   }
 }
 

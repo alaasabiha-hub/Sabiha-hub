@@ -10,6 +10,7 @@ import 'package:supabase_flutter/supabase_flutter.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 import 'pdf_font_assets.dart';
+import 'file_save.dart';
 import 'workflow.dart' show newOrderRequestId;
 
 abstract interface class FleetReceivablesGateway {
@@ -838,7 +839,7 @@ class _FleetReceivablesScreenState extends State<FleetReceivablesScreen> {
         arabic: ar,
       );
       if (!mounted || gateway.actorId != actor) return;
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         fileName: 'sabiha_company_statement_${data['request_id']}.pdf',
         bytes: bytes,
         mimeType: 'application/pdf',
@@ -853,7 +854,7 @@ class _FleetReceivablesScreenState extends State<FleetReceivablesScreen> {
     try {
       final bytes = buildFleetStatementWorkbook(data, arabic: ar);
       if (!mounted || gateway.actorId != actor) return;
-      await FilePicker.saveFile(
+      await saveGeneratedFile(
         fileName: 'sabiha_company_statement_${data['request_id']}.xlsx',
         bytes: bytes,
         mimeType:

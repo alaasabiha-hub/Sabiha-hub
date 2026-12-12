@@ -999,6 +999,10 @@ Future<void> main() async {
     return;
   }
   final webAuthTabId = kIsWeb ? await claimSabihaWebAuthTabId() : null;
+  final webAuthSurface =
+      kIsWeb && !AppConfig.cashierKioskMode && webAuthTabId != null
+      ? resolveSabihaWebAuthSurface(Uri.base, webAuthTabId)
+      : null;
   final authOptions = AppConfig.cashierKioskMode
       ? FlutterAuthClientOptions(
           autoRefreshToken: true,
@@ -1019,6 +1023,7 @@ Future<void> main() async {
               AppConfig.supabaseUrl,
               pageUri: Uri.base,
               tabId: webAuthTabId!,
+              surfaceOverride: webAuthSurface,
             ),
           ),
         )
@@ -1034,7 +1039,21 @@ Future<void> main() async {
       ? Future<void>.value()
       : _initializePushForLaunch();
 
-  InvoiceLinkCoordinator.initialize(supabase, appNavigatorKey);
+  InvoiceLinkCoordinator.initialize(
+    supabase,
+    appNavigatorKey,
+    onAuthenticationRequired: kIsWeb && !AppConfig.cashierKioskMode
+        ? () {
+            final route = webAuthSurface == 'staff' ? '/staff-login' : '/login';
+            appNavigatorKey.currentState?.pushNamed<void>(
+              route,
+              arguments: route == '/login'
+                  ? const {'returnToPrevious': true}
+                  : const <String, dynamic>{},
+            );
+          }
+        : null,
+  );
   CustomerRoutes.navigate = navigateCustomer;
   CustomerRoutes.menu = customerMenuExtras;
   CustomerRoutes.toggleLanguage = _toggleSabihaLanguage;
@@ -2232,6 +2251,9 @@ class _CustomerLoginScreenState extends State<CustomerLoginScreen> {
 
       if (widget.returnToPreviousAfterLogin) {
         Navigator.pop(context);
+        WidgetsBinding.instance.addPostFrameCallback((_) {
+          InvoiceLinkCoordinator.markNavigationReady(appNavigatorKey);
+        });
         return;
       }
 
