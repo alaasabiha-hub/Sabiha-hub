@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 
+import 'catalog_media.dart' show CatalogImageThumbnail;
+
 /// Uses only the authoritative catalogue supplied by the existing POS gateway.
 class CashierCatalogButtons extends StatefulWidget {
   const CashierCatalogButtons({
@@ -203,6 +205,10 @@ class _CashierCatalogButtonsState extends State<CashierCatalogButtons> {
                           '${widget.arabic ? item['name'] : item['name_en'] ?? item['name']}';
                       final reason = unavailableReason(item);
                       final unit = item['price'];
+                      final fallbackIcon = item['item_type'] == 'service'
+                          ? Icons.local_car_wash_outlined
+                          : Icons.shopping_bag_outlined;
+                      final imageUrl = item['image_display_url'] as String?;
                       return SizedBox(
                         width: width,
                         height: tileHeight,
@@ -244,14 +250,19 @@ class _CashierCatalogButtonsState extends State<CashierCatalogButtons> {
                                     mainAxisAlignment: MainAxisAlignment.center,
                                     mainAxisSize: MainAxisSize.max,
                                     children: [
-                                      Icon(
-                                        item['item_type'] == 'service'
-                                            ? Icons.local_car_wash_outlined
-                                            : Icons.shopping_bag_outlined,
-                                        color: available
+                                      CatalogImageThumbnail(
+                                        key: ValueKey(
+                                          'cashier_catalog_image_${item['item_id']}',
+                                        ),
+                                        imageUrl: imageUrl,
+                                        fallbackIcon: fallbackIcon,
+                                        fallbackColor: available
                                             ? const Color(0xffe1e7ef)
                                             : const Color(0xfff3d66d),
-                                        size: 21,
+                                        width: 44,
+                                        height: 40,
+                                        cacheWidth: 132,
+                                        borderRadius: 6,
                                       ),
                                       const SizedBox(height: 4),
                                       Text(

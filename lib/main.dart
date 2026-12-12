@@ -6,7 +6,7 @@ import 'mixed_points_live.dart';
 import 'api_retry_backoff.dart';
 import 'owner_catalog_editor.dart';
 import 'catalog_refresh.dart';
-import 'catalog_media.dart' show enrichCatalogImages;
+import 'catalog_media.dart' show CatalogImageThumbnail, enrichCatalogImages;
 import 'owner_service_commission.dart';
 import 'service_quality.dart';
 import 'printer_device_settings.dart';
@@ -5655,6 +5655,11 @@ class _CustomerShopScreenState extends State<CustomerShopScreen> {
       final rows = List<Map<String, dynamic>>.from(
         publicData['catalog'] as List? ?? const [],
       )..removeWhere((item) => item['item_type'] != 'product');
+      try {
+        await enrichCatalogImages(supabase, rows);
+      } catch (_) {
+        // Product images are optional; a signing error must not hide products.
+      }
       rows.sort((a, b) => '${a['name'] ?? ''}'.compareTo('${b['name'] ?? ''}'));
       if (mounted) {
         setState(() {
@@ -6258,10 +6263,24 @@ class _CustomerShopScreenState extends State<CustomerShopScreen> {
                                               .isNotEmpty
                                       ? '${product['description_en']}'
                                       : '${product['description'] ?? ''}';
+                                  final imageUrl =
+                                      product['image_display_url'] as String?;
                                   return SizedBox(
                                     width: width,
                                     child: Card(
                                       child: ListTile(
+                                        leading: CatalogImageThumbnail(
+                                          key: ValueKey(
+                                            'customer_product_image_$id',
+                                          ),
+                                          imageUrl: imageUrl,
+                                          fallbackIcon:
+                                              Icons.shopping_bag_outlined,
+                                          fallbackColor: navy,
+                                          width: 72,
+                                          height: 72,
+                                          cacheWidth: 216,
+                                        ),
                                         title: Text(
                                           name,
                                           style: const TextStyle(

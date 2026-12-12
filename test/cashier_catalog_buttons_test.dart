@@ -1,8 +1,41 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sabiha_hub/cashier_catalog_buttons.dart';
+import 'package:sabiha_hub/catalog_media.dart';
 
 void main() {
+  testWidgets('cashier product tile displays the authorized catalogue photo', (
+    tester,
+  ) async {
+    const url = 'https://storage.example/signed-catalog-image.png';
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CashierCatalogButtons(
+            items: const [
+              {
+                'item_id': 'photo-product',
+                'item_type': 'product',
+                'name': 'Polish',
+                'name_en': 'Polish',
+                'price': 35.0,
+                'image_display_url': url,
+              },
+            ],
+            arabic: false,
+            enabled: true,
+            onAdd: (_) {},
+          ),
+        ),
+      ),
+    );
+    final photo = tester.widget<CatalogImageThumbnail>(
+      find.byKey(const ValueKey('cashier_catalog_image_photo-product')),
+    );
+    expect(photo.imageUrl, url);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
     'a bound class with no rate never falls back to catalogue price',
     (tester) async {
