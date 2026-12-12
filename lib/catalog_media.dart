@@ -4,8 +4,6 @@ import 'dart:ui' as ui;
 import 'package:file_picker/file_picker.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
-import 'workflow.dart' show newOrderRequestId;
-
 /// Decode, bound and re-encode: no original metadata, SVG or animated payload
 /// is uploaded. Full-size decode is avoided until dimensions are checked.
 Future<Uint8List> prepareCatalogImage(Uint8List bytes) async {
@@ -121,15 +119,17 @@ Future<Uint8List> prepareCatalogImage(Uint8List bytes) async {
 }
 
 abstract class OwnerCatalogMedia {
-  Future<String?> uploadImage(String branch, String item);
+  Future<Uint8List?> pickImage();
+
+  Future<String> uploadImage(
+    String branch,
+    String item,
+    Uint8List bytes,
+    String path,
+  );
 }
 
-Future<String?> pickAndUploadCatalogImage(
-  SupabaseClient client,
-  String branch,
-  String item,
-  bool Function() current,
-) async {
+Future<Uint8List?> pickCatalogImage() async {
   final file = await FilePicker.pickFile(
     type: FileType.custom,
     allowedExtensions: ['jpg', 'jpeg', 'png'],
@@ -139,18 +139,70 @@ Future<String?> pickAndUploadCatalogImage(
   if (size == null || size > 8 * 1024 * 1024) {
     throw const FormatException('Image size limit');
   }
-  final bytes = await prepareCatalogImage(await file.readAsBytes());
+  return prepareCatalogImage(await file.readAsBytes());
+}
+
+Future<String> uploadPreparedCatalogImage(
+  SupabaseClient client,
+  String branch,
+  String item,
+  Uint8List preparedBytes,
+  String path,
+  bool Function() current,
+) async {
+  final segments = path.split('/');
+  if (segments.length != 3 ||
+      segments[0] != branch ||
+      segments[1] != item ||
+      !RegExp(r'^[0-9a-f-]{36}\.png$').hasMatch(segments[2])) {
+    throw const FormatException('Catalogue image path mismatch');
+  }
+  if (preparedBytes.length < 8 || preparedBytes.length > 2 * 1024 * 1024) {
+    throw const FormatException('Prepared image size limit');
+  }
+  final (width, height) = catalogImageDimensions(preparedBytes, png: true);
+  if (width < 1 ||
+      height < 1 ||
+      width > 1024 ||
+      height > 1024 ||
+      width * height > 16000000) {
+    throw const FormatException('Prepared image dimensions limit');
+  }
+  final bytes = preparedBytes;
   if (!current()) throw StateError('Session changed');
-  final path = '$branch/$item/${newOrderRequestId()}.png';
-  await client.storage
-      .from('catalog-images')
-      .uploadBinary(
-        path,
-        bytes,
-        fileOptions: const FileOptions(contentType: 'image/png', upsert: false),
-      );
+  try {
+    await client.storage
+        .from('catalog-images')
+        .uploadBinary(
+          path,
+          bytes,
+          fileOptions: const FileOptions(
+            contentType: 'image/png',
+            upsert: false,
+          ),
+        );
+  } catch (_) {
+    // An upload timeout can occur after Storage persisted the object. Reuse the
+    // stable path only if its bytes exactly match the selected image.
+    try {
+      final existing = await client.storage
+          .from('catalog-images')
+          .download(path);
+      if (!_sameBytes(existing, bytes)) rethrow;
+    } catch (_) {
+      rethrow;
+    }
+  }
   if (!current()) throw StateError('Session changed');
   return path;
+}
+
+bool _sameBytes(Uint8List left, Uint8List right) {
+  if (left.length != right.length) return false;
+  for (var i = 0; i < left.length; i++) {
+    if (left[i] != right[i]) return false;
+  }
+  return true;
 }
 
 /// Signed display URLs are transient presentation values; never save them into
