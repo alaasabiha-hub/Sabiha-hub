@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_localizations/flutter_localizations.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
+import 'package:sabiha_hub/app_config.dart';
 import 'package:sabiha_hub/cashier_invoice_draft.dart';
 import 'package:sabiha_hub/cashier_session_binding.dart';
 import 'package:sabiha_hub/service_work.dart';
@@ -938,6 +939,16 @@ Future<void> bindQaSedan(
 }
 
 void main() {
+  testWidgets('cashier QA chip matches the compile-time environment', (
+    tester,
+  ) async {
+    await mount(tester, Gateway(), 'en', 1200);
+    expect(
+      find.text('QA'),
+      AppConfig.isQaStaging ? findsOneWidget : findsNothing,
+    );
+  });
+
   test(
     'last-line cancellation rejection does not claim a separate PIN grant',
     () {

@@ -244,6 +244,37 @@ void main() {
       isFalse,
     );
   });
+
+  test('QA badge is enabled only for the dedicated staging project', () {
+    expect(
+      AppConfig.isQaStagingFor(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        appEnvironment: 'staging',
+      ),
+      isTrue,
+    );
+    expect(
+      AppConfig.isQaStagingFor(
+        url: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+        appEnvironment: 'production',
+      ),
+      isFalse,
+    );
+    expect(
+      AppConfig.isQaStagingFor(
+        url: 'https://aspijgoujajgyfgvdcav.supabase.co',
+        appEnvironment: 'production',
+      ),
+      isFalse,
+    );
+    expect(
+      AppConfig.isQaStagingFor(
+        url: 'https://cujfeqsuanwxobtupxaz.supabase.co',
+        appEnvironment: 'staging',
+      ),
+      isFalse,
+    );
+  });
   test('staging requires explicit opt-in and a hosted QA URL', () {
     expect(
       AppConfig.validate(
