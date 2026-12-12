@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:supabase_flutter/supabase_flutter.dart';
 
+import 'app_config.dart';
 import 'api_retry_backoff.dart';
 import 'cashier_session_binding.dart';
 import 'cashier_customer_binding.dart';
@@ -3380,22 +3381,23 @@ class _CashierInvoiceDraftScreenState extends State<CashierInvoiceDraftScreen>
             style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700),
           ),
           const SizedBox(width: 10),
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
-            decoration: BoxDecoration(
-              color: const Color(0xff173a64),
-              borderRadius: BorderRadius.circular(20),
-              border: Border.all(color: const Color(0xffd4af37)),
-            ),
-            child: const Text(
-              'QA',
-              style: TextStyle(
-                color: Color(0xfff3d66d),
-                fontSize: 10,
-                fontWeight: FontWeight.w800,
+          if (AppConfig.isQaStaging)
+            Container(
+              padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 3),
+              decoration: BoxDecoration(
+                color: const Color(0xff173a64),
+                borderRadius: BorderRadius.circular(20),
+                border: Border.all(color: const Color(0xffd4af37)),
+              ),
+              child: const Text(
+                'QA',
+                style: TextStyle(
+                  color: Color(0xfff3d66d),
+                  fontSize: 10,
+                  fontWeight: FontWeight.w800,
+                ),
               ),
             ),
-          ),
           if (widget.cashierName != null && widget.cashierName!.isNotEmpty) ...[
             const SizedBox(width: 8),
             Flexible(
